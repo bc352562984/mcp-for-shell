@@ -1,0 +1,16 @@
+services:
+  mcp-shell:
+    build: .
+    image: mcp-for-shell:latest
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - mcp-shell-data:/data
+
+volumes:
+  mcp-shell-data:

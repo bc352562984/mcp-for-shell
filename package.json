@@ -1,0 +1,20 @@
+{
+  "name": "mcp-for-shell",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Networked MCP server for running shell commands over SSH, with a web management panel",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w server",
+    "dev:web": "npm run dev -w web",
+    "build": "npm run build -w web",
+    "start": "npm run start -w server",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w web"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

@@ -1,0 +1,198 @@
+/**
+ * End-to-end smoke test against a running server and a real sshd.
+ *   BASE=http://localhost:8787 ADMIN_PASSWORD=... SSH_HOST=127.0.0.1 SSH_PORT=2222 SSH_USER=devops SSH_PASS=... \
+ *   node test/smoke.ts
+ */
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+const BASE = process.env.BASE ?? 'http://localhost:8787';
+const env = (k: string, d?: string) => process.env[k] ?? d ?? (() => { throw new Error(`missing ${k}`); })();
+
+let cookie = '';
+async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: body === undefined ? { cookie } : { 'content-type': 'application/json', cookie },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const set = res.headers.get('set-cookie');
+  if (set) cookie = set.split(';')[0]!;
+  const data = await res.json();
+  if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${JSON.stringify(data)}`);
+  return data as T;
+}
+
+let failures = 0;
+function check(name: string, cond: boolean, detail?: unknown) {
+  console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}`);
+  if (!cond) {
+    failures++;
+    if (detail !== undefined) console.log('      ', typeof detail === 'string' ? detail : JSON.stringify(detail, null, 2));
+  }
+}
+
+const textOf = (r: any) => (r.content as { text: string }[]).map((c) => c.text).join('\n');
+
+await api('POST', '/api/auth/login', { username: env('ADMIN_USERNAME', 'admin'), password: env('ADMIN_PASSWORD') });
+
+// Fresh server record
+for (const s of await api<any[]>('GET', '/api/servers')) if (s.name.startsWith('smoke-')) await api('DELETE', `/api/servers/${s.id}`);
+const srv = await api('POST', '/api/servers', {
+  name: 'smoke-local',
+  host: env('SSH_HOST', '127.0.0.1'),
+  port: Number(env('SSH_PORT', '22')),
+  username: env('SSH_USER'),
+  authType: 'password',
+  secret: env('SSH_PASS'),
+  tags: ['smoke'],
+  description: 'smoke test target',
+});
+const probe = await api('POST', `/api/servers/${srv.id}/test`);
+check('probe connects and returns fingerprint', probe.ok && /^SHA256:/.test(probe.fingerprint), probe);
+
+const { token } = await api('POST', '/api/tokens', { name: 'smoke' });
+const client = new Client({ name: 'smoke', version: '0' });
+await client.connect(new StreamableHTTPClientTransport(new URL(BASE + '/mcp'), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
+const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
+
+let r: any = await call('exec_command', { server: 'smoke-local', command: 'echo hi' });
+check('exec refused before fingerprint trusted', r.isError && textOf(r).includes('指纹'), textOf(r));
+
+await api('POST', `/api/servers/${srv.id}/trust`, { fingerprint: probe.fingerprint });
+
+const tools = await client.listTools();
+check('tools listed', tools.tools.length >= 14, tools.tools.map((t) => t.name));
+
+r = await call('list_servers', {});
+check('list_servers shows server', textOf(r).includes('smoke-local'));
+
+r = await call('exec_command', { server: 'smoke-local', command: 'echo hello; echo oops >&2; exit 3' });
+check('exec stdout/stderr/exit', textOf(r).includes('hello') && textOf(r).includes('oops') && textOf(r).includes('exit_code: 3') && r.isError, textOf(r));
+
+r = await call('exec_command', { server: 'smoke-local', command: 'pwd; echo $FOO', cwd: '/tmp', env: { FOO: "a'b" } });
+check('exec cwd + env quoting', textOf(r).includes('/tmp') && textOf(r).includes("a'b"), textOf(r));
+
+r = await call('exec_command', { server: 'smoke-local', command: 'cat' });
+check('stdin is closed (cat returns)', textOf(r).includes('exit_code: 0'), textOf(r));
+
+r = await call('exec_command', { server: 'smoke-local', command: 'sleep 30', timeout_ms: 1500 });
+check('timeout kills', textOf(r).includes('status: timeout'), textOf(r));
+await new Promise((res) => setTimeout(res, 2500));
+r = await call('exec_command', { server: 'smoke-local', command: `ps -eo args | grep -x 'sleep 30' || echo none` });
+check('timed-out process is gone', textOf(r).includes('none'), textOf(r));
+
+r = await call('exec_command', { server: 'smoke-local', command: 'rm -rf /' });
+check('blacklist blocks rm -rf /', r.isError && textOf(r).includes('拦截'), textOf(r));
+
+r = await call('exec_command', { server: 'smoke-local', command: 'seq 1 200000' });
+check('large output truncated', textOf(r).includes('省略') && textOf(r).includes('200000'), textOf(r).slice(0, 300));
+
+// --- sudo with panel-entered password ---
+const sudoCall = call('exec_command', { server: 'smoke-local', command: 'sudo id -u && sudo whoami' });
+let pending: any[] = [];
+for (let i = 0; i < 40 && !pending.length; i++) {
+  await new Promise((res) => setTimeout(res, 250));
+  pending = await api('GET', '/api/sudo');
+}
+check('sudo request appears in panel', pending.length === 1, pending);
+if (pending[0]) {
+  await api('POST', `/api/sudo/${pending[0].id}`, { password: 'wrong-password' });
+  // sudo rejects it and prompts again -> a second panel request
+  let second: any[] = [];
+  for (let i = 0; i < 40 && !second.length; i++) {
+    await new Promise((res) => setTimeout(res, 250));
+    second = (await api<any[]>('GET', '/api/sudo')).filter((p) => p.id !== pending[0].id);
+  }
+  check('wrong password -> new request', second.length === 1 && second[0].reason.includes('拒绝'), second);
+  if (second[0]) await api('POST', `/api/sudo/${second[0].id}`, { password: env('SSH_PASS') });
+}
+r = await sudoCall;
+check('sudo command succeeds with panel password', textOf(r).includes('\n0\n') || /stdout ---\n0\nroot/.test(textOf(r)), textOf(r));
+check('sudo prompt marker not leaked', !textOf(r).includes('__MCP_'), textOf(r));
+
+// --- stored sudo password ---
+const full = (await api<any[]>('GET', '/api/servers')).find((s) => s.id === srv.id);
+await api('PUT', `/api/servers/${srv.id}`, { ...full, sudoPassword: env('SSH_PASS'), secret: undefined });
+r = await call('exec_command', { server: 'smoke-local', command: 'sudo -k; sudo whoami' });
+check('stored sudo password used automatically', textOf(r).includes('root') && (await api<any[]>('GET', '/api/sudo')).length === 0, textOf(r));
+
+// --- files ---
+const dir = `/tmp/smoke-${Date.now()}`;
+r = await call('make_dir', { server: 'smoke-local', path: dir });
+r = await call('write_file', { server: 'smoke-local', path: `${dir}/a.txt`, content: 'line1\nline2\nline3\n' });
+check('write_file', !r.isError, textOf(r));
+r = await call('read_file', { server: 'smoke-local', path: `${dir}/a.txt`, offset: 2, limit: 1 });
+check('read_file line range', textOf(r).endsWith('line2'), textOf(r));
+r = await call('edit_file', { server: 'smoke-local', path: `${dir}/a.txt`, old_text: 'line2', new_text: 'LINE-TWO', backup: true });
+check('edit_file', !r.isError, textOf(r));
+r = await call('read_file', { server: 'smoke-local', path: `${dir}/a.txt` });
+check('edit applied', textOf(r).includes('LINE-TWO'), textOf(r));
+r = await call('list_dir', { server: 'smoke-local', path: dir });
+check('list_dir shows backup', textOf(r).includes('a.txt.bak'), textOf(r));
+r = await call('write_file', { server: 'smoke-local', path: `${dir}/a.txt`, content: 'x', mode: 'create' });
+check('create refuses existing', r.isError, textOf(r));
+r = await call('read_file', { server: 'smoke-local', path: '/etc/shadow' });
+check('blocked path', r.isError && textOf(r).includes('禁止'), textOf(r));
+r = await call('write_file', { server: 'smoke-local', path: '/etc/mcp-smoke.conf', content: 'k=v\n', use_sudo: true });
+check('sudo write to /etc', !r.isError, textOf(r));
+r = await call('read_file', { server: 'smoke-local', path: '/etc/mcp-smoke.conf', use_sudo: true });
+check('sudo read', textOf(r).includes('k=v'), textOf(r));
+r = await call('remove_path', { server: 'smoke-local', path: '/etc/mcp-smoke.conf', use_sudo: true });
+check('sudo remove', !r.isError, textOf(r));
+r = await call('remove_path', { server: 'smoke-local', path: dir, recursive: true });
+check('remove dir', !r.isError, textOf(r));
+
+// --- background tasks ---
+r = await call('start_task', { server: 'smoke-local', command: 'for i in 1 2 3; do echo tick $i; sleep 1; done' });
+const taskId = JSON.parse(textOf(r)).task_id;
+check('start_task returns id', !!taskId, textOf(r));
+let offset = 0;
+let collected = '';
+for (let i = 0; i < 20; i++) {
+  r = await call('get_task_output', { task_id: taskId, since: offset, wait_ms: 2000 });
+  const t = textOf(r);
+  offset = Number(/next_offset: (\d+)/.exec(t)![1]);
+  collected += t.split('--- output ---\n')[1] ?? '';
+  if (/state: (ok|error)/.test(t)) break;
+}
+check('incremental task output', collected.includes('tick 1') && collected.includes('tick 3') && textOf(r).includes('state: ok'), collected);
+
+r = await call('start_task', { server: 'smoke-local', command: 'sleep 300' });
+const longId = JSON.parse(textOf(r)).task_id;
+await new Promise((res) => setTimeout(res, 800));
+r = await call('kill_task', { task_id: longId });
+await new Promise((res) => setTimeout(res, 3500));
+r = await call('get_task_output', { task_id: longId });
+check('kill_task', textOf(r).includes('state: killed'), textOf(r));
+
+// --- batch ---
+r = await call('exec_batch', { tag: 'smoke', command: 'hostname' });
+check('exec_batch by tag', textOf(r).includes('成功 1/1'), textOf(r));
+r = await call('exec_batch', { tag: 'smoke', command: 'echo bg', background: true });
+check('exec_batch background', textOf(r).includes('task_id'), textOf(r));
+
+// --- audit & stats ---
+const audit = await api('GET', '/api/audit?pageSize=200');
+check('audit rows recorded', audit.total > 20, audit.total);
+check('audit has blocked row', audit.rows.some((x: any) => x.status === 'blocked'));
+check('audit never stores sudo password', !JSON.stringify(audit.rows).includes(env('SSH_PASS')));
+const stats = await api('GET', '/api/stats?days=1');
+check('stats totals', stats.totals.total > 0 && stats.topCommands.length > 0, stats.totals);
+
+// --- scope ---
+const scoped = await api('POST', '/api/tokens', { name: 'smoke-scoped', serverScope: ['nothing'] });
+const c2 = new Client({ name: 'smoke2', version: '0' });
+await c2.connect(new StreamableHTTPClientTransport(new URL(BASE + '/mcp'), { requestInit: { headers: { Authorization: `Bearer ${scoped.token}` } } }));
+r = await c2.callTool({ name: 'exec_command', arguments: { server: 'smoke-local', command: 'id' } });
+check('token scope enforced', r.isError && textOf(r).includes('无权'), textOf(r));
+await c2.close();
+
+const unauth = await fetch(BASE + '/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+check('mcp requires token', unauth.status === 401);
+
+await client.close();
+for (const t of await api<any[]>('GET', '/api/tokens')) if (t.name.startsWith('smoke')) await api('DELETE', `/api/tokens/${t.id}`);
+
+console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED');
+process.exit(failures ? 1 : 0);
