@@ -50,12 +50,12 @@ func (b *Backend) ValidatePatterns(list []string) error {
 
 var sudoWord = regexp.MustCompile(`(^|[^[:alnum:]_-])sudo([[:space:];]|$)`)
 
-func (b *Backend) guard(s record, cmd string, batch bool) error {
+func (b *Backend) guard(s record, cmd string) error {
 	if strings.IndexByte(cmd, 0) >= 0 {
 		return errors.New("命令包含无效字符")
 	}
-	if (batch || flag(s, "readonly")) && sudoWord.MatchString(cmd) {
-		return errors.New("批量作业或只读主机禁止 sudo 提权")
+	if flag(s, "readonly") && sudoWord.MatchString(cmd) {
+		return errors.New("只读主机禁止 sudo 提权")
 	}
 	p, err := b.policy()
 	if err != nil {
@@ -399,12 +399,12 @@ func (b *Backend) execute(ctx context.Context, t, s, a record, job *task, batch 
 			r.status = "error"
 		}
 	}()
-	if e = b.guard(s, str(a, "command"), batch != ""); e != nil {
+	if e = b.guard(s, str(a, "command")); e != nil {
 		r.status = "blocked"
 		r.err = e
 		return
 	}
-	command, elevated, e := commandForServer(s, str(a, "command"), batch != "")
+	command, elevated, e := commandForServer(s, str(a, "command"))
 	if e != nil {
 		r.err = e
 		return
@@ -451,9 +451,6 @@ func (b *Backend) execute(ctx context.Context, t, s, a record, job *task, batch 
 	authMark := "MCP_AUTH_" + nonce
 	ready := "MCP_READY_" + nonce
 	launch := "exec /bin/sh -c " + quote(program) + " </dev/null"
-	if batch != "" {
-		launch = "uid=$(/usr/bin/id -u) && test \"$uid\" -gt 0 || { echo '批量作业需要非 root 账户' >&2; exit 126; }; exec /usr/bin/setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all -- /bin/sh -c " + quote(program) + " </dev/null"
-	}
 	if elevated {
 		// An explicit initial timestamp reset must precede credential validation.
 		preflight := ""
@@ -466,7 +463,7 @@ func (b *Backend) execute(ctx context.Context, t, s, a record, job *task, batch 
 	}
 	// sshd gives the command its own process group. Report only the wrapper's PID.
 	launch = "printf '%s\\n' \"$$\" >&2\n" + launch
-	if elevated && flag(s, "defaultSudo") && batch == "" {
+	if elevated {
 		launch = sudoTerminal(launch)
 	}
 	if e = sess.Start("exec /bin/sh -c " + quote(launch)); e != nil {

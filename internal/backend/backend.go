@@ -224,7 +224,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e.handler.ServeHTTP(w, r)
 }
 func (b *Backend) endpoint(t record, sig string) *endpoint {
-	s := mcp.NewServer(&mcp.Implementation{Name: "mcp-for-shell", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: "使用 list_servers 查看令牌可访问的受管主机。批量作业仅允许非特权账户。", SupportedProtocolVersions: []string{"2025-11-25", "2025-06-18", "2025-03-26"}})
+	s := mcp.NewServer(&mcp.Implementation{Name: "mcp-for-shell", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: "使用 list_servers 查看令牌可访问的受管主机。", SupportedProtocolVersions: []string{"2025-11-25", "2025-06-18", "2025-03-26"}})
 	for _, d := range definitions {
 		name := d.tool.Name
 		if (name == "add_server" || name == "update_server" || name == "delete_server") && !grants(t, name) {

@@ -20,18 +20,13 @@ func TestDefaultSudoUsesActualCommandWords(t *testing.T) {
 		{"# sudo is a comment\ncd /tmp", "# sudo is a comment\ncd /tmp", false},
 		{"'sudo' id -u", "'sudo' id -u", true},
 	} {
-		got, elevated, err := commandForServer(record{"defaultSudo": true}, tc.cmd, false)
+		got, elevated, err := commandForServer(record{"defaultSudo": true}, tc.cmd)
 		if err != nil || got != tc.want || elevated != tc.elevated {
 			t.Errorf("%q: got %q, %v, %v", tc.cmd, got, elevated, err)
 		}
 	}
-	for _, tc := range []struct {
-		s     record
-		batch bool
-	}{
-		{record{}, false}, {record{"defaultSudo": true}, true}, {record{"defaultSudo": true, "readonly": true}, false},
-	} {
-		got, elevated, err := commandForServer(tc.s, "id -u", tc.batch)
+	for _, s := range []record{{}, {"defaultSudo": true, "readonly": true}} {
+		got, elevated, err := commandForServer(s, "id -u")
 		if err != nil || got != "id -u" || elevated {
 			t.Errorf("unexpected elevation: %q, %v, %v", got, elevated, err)
 		}

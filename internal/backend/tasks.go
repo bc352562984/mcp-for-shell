@@ -74,7 +74,7 @@ func (b *Backend) tasksLocked(token record, running bool) []record {
 	return rows
 }
 func (b *Backend) startTask(request context.Context, t, s, a record, batch string) (string, error) {
-	if err := b.guard(s, str(a, "command"), batch != ""); err != nil {
+	if err := b.guard(s, str(a, "command")); err != nil {
 		id, e := b.audit(t, s, "task", "exec", record{"command": a["command"], "batchId": nullable(batch)})
 		if e == nil {
 			b.db.FinishAudit(id, record{"status": "blocked", "error": err.Error()})
@@ -232,7 +232,8 @@ func (b *Backend) batch(ctx context.Context, t, a record) (string, error) {
 	var wg sync.WaitGroup
 	next := 0
 	halt := false
-	for range min(len(selected), max(1, min(integer(a, "concurrency", 5), 20))) {
+	limit := option("EXEC_BATCH_MAX_CONCURRENCY", 20)
+	for range min(len(selected), max(1, min(integer(a, "concurrency", min(option("EXEC_BATCH_DEFAULT_CONCURRENCY", 5), limit)), limit))) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

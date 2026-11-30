@@ -12,8 +12,8 @@ import (
 // still checks systemctl and its arguments. The login shell retains ownership
 // of its control flow, expansions and redirections. Preserve source text, in
 // particular quoted arguments, comments, and here-documents.
-func commandForServer(s record, command string, batch bool) (string, bool, error) {
-	if batch || flag(s, "readonly") || !flag(s, "defaultSudo") {
+func commandForServer(s record, command string) (string, bool, error) {
+	if flag(s, "readonly") || !flag(s, "defaultSudo") {
 		return command, sudoWord.MatchString(command), nil
 	}
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(command), "")

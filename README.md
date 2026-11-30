@@ -45,7 +45,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o mcp-for-shell ./cmd/
 
 同一主机用多个端口并行运行时，给每个实例分别设置 `DATA_DIR` 和 `SESSION_COOKIE_NAME`，使面板登录会话与各自的数据目录对应。
 
-普通批量作业在非 root 的 Linux SSH 账户下使用 `/usr/bin/setpriv --no-new-privs` 启动，前台和后台批量均禁用 sudo。单机提权先通过独立的 sudo 验证步骤，再执行命令或启动 SFTP 子系统。首次探测返回待核对的 SSH 主机指纹，信任后再次测试即可验证登录凭据。
+批量作业与单机执行使用相同的提权规则：root 账户直接执行，开启默认 sudo 的主机自动提权，只读主机禁止 sudo。并发数由 `EXEC_BATCH_DEFAULT_CONCURRENCY`（默认 5）和 `EXEC_BATCH_MAX_CONCURRENCY`（默认 20）控制，调用时传入的 `concurrency` 超过上限会按上限执行。提权先通过独立的 sudo 验证步骤，再执行命令或启动 SFTP 子系统。首次探测返回待核对的 SSH 主机指纹，信任后再次测试即可验证登录凭据。
 
 从旧版迁移前，等待作业结束，停止旧进程并备份整个 `DATA_DIR` 和原有 `MASTER_KEY`。Go 后端沿用已有的数据库、密钥和令牌。若需回滚，停止 Go 进程后，在原环境执行 `npm run start:legacy`。切换后重新登录面板并建立 MCP 会话。
 
@@ -173,13 +173,13 @@ ADMIN_PASSWORD=... SSH_HOST=127.0.0.1 SSH_PORT=2222 SSH_USER=devops SSH_PASS=...
 
 ### 每台服务器的默认 sudo
 
-在“服务器管理”中勾选“默认使用 sudo 执行命令”，该主机的 `exec_command` 和单机 `start_task` 就会自动用 sudo 调用外部命令。新建或升级后的主机默认关闭此选项。`list_servers` 的 `default_sudo` 字段显示当前设置。
+在“服务器管理”中勾选“默认使用 sudo 执行命令”，该主机的 `exec_command`、`start_task` 和 `exec_batch` 就会自动用 sudo 调用外部命令。新建或升级后的主机默认关闭此选项。`list_servers` 的 `default_sudo` 字段显示当前设置。
 
-远端 sudoers 仍逐条核对实际程序及参数。例如 `id -u && whoami` 会分别以 sudo 调用两个程序，显式写出的 sudo 会保留。工作目录、变量展开和重定向由登录账号的 shell 处理。若需以提权身份写文件，可使用文件工具的 `use_sudo`。只读模式会关闭默认 sudo。前台和后台批量作业都按普通账户执行。
+远端 sudoers 仍逐条核对实际程序及参数。例如 `id -u && whoami` 会分别以 sudo 调用两个程序，显式写出的 sudo 会保留。工作目录、变量展开和重定向由登录账号的 shell 处理。若需以提权身份写文件，可使用文件工具的 `use_sudo`。只读模式会关闭默认 sudo。批量作业中每台需要密码的主机会各自发起一次 sudo 密码请求。
 
 ## 已知限制
 
 - 后台任务保存在内存中，服务重启会中断运行中的任务（审计记录会标为“中断”）。
-- 远端命令由 `/bin/sh` 解释。批量作业还需要目标主机提供 `/usr/bin/setpriv`。
-- 面板为命令行中显式写出或自动添加的 sudo 处理认证。外部脚本内部发起的 sudo 由远端处理。若目标机要求 sudo 密码并使用默认的终端时间戳，安装 util-linux 的 `/usr/bin/script` 可让管道、子 shell 和 `exec` 共用本次认证。
+- 远端命令由 `/bin/sh` 解释。
+- 面板为命令行中显式写出或自动添加的 sudo 处理认证。外部脚本内部发起的 sudo 由远端处理。若目标机要求 sudo 密码并使用默认的终端时间戳，安装 util-linux 的 `/usr/bin/script` 可让管道、子 shell 和 `exec` 共用本次认证，显式写出的 sudo 和默认 sudo 均适用。缺少该程序时，只有由命令行直接执行的 sudo 能沿用认证，管道等位置的 sudo 会报 `interactive authentication is required`。
 - 终止超时或被 kill 的命令时，会向远端进程组发送 TERM 和 KILL；经 sudo 以 root 身份运行的子进程可能无法被普通用户杀掉。

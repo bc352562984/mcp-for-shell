@@ -78,7 +78,7 @@
   {
     "name": "exec_batch",
     "title": "批量执行",
-    "description": "在已登记的 Linux 服务器上以非 root 账户执行同一条命令。前台和后台批量作业均禁用提权。用 servers 指定名称列表，或用 tag 按标签选择（两者可同时使用取交集）。background=false 时等待全部完成并返回每台的结果；background=true 时为每台启动后台任务并立即返回 task_id。",
+    "description": "在已登记的 Linux 服务器上执行同一条命令。root 账户可直接执行；开启了默认 sudo 的服务器按单机规则自动提权，命令中也可显式使用 sudo（只读主机除外）。用 servers 指定名称列表，或用 tag 按标签选择（两者可同时使用取交集）。background=false 时等待全部完成并返回每台的结果；background=true 时为每台启动后台任务并立即返回 task_id。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -117,10 +117,9 @@
           "maximum": 9007199254740991
         },
         "concurrency": {
-          "description": "并发数，默认 5",
+          "description": "并发数，默认取 EXEC_BATCH_DEFAULT_CONCURRENCY（5），超过 EXEC_BATCH_MAX_CONCURRENCY（默认 20）时按上限执行",
           "type": "integer",
-          "minimum": 1,
-          "maximum": 20
+          "minimum": 1
         },
         "stop_on_error": {
           "description": "某台失败后跳过尚未开始的服务器",
