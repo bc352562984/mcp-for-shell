@@ -49,7 +49,7 @@ const srv = await api('POST', '/api/servers', {
   description: 'smoke test target',
 });
 const probe = await api('POST', `/api/servers/${srv.id}/test`);
-check('probe connects and returns fingerprint', probe.ok && /^SHA256:/.test(probe.fingerprint), probe);
+check('probe reports untrusted fingerprint before authentication', !probe.matches && /^SHA256:/.test(probe.fingerprint), probe);
 
 const { token } = await api('POST', '/api/tokens', { name: 'smoke' });
 const client = new Client({ name: 'smoke', version: '0' });
@@ -61,6 +61,8 @@ check('exec refused before fingerprint trusted', r.isError && textOf(r).includes
 
 await api('POST', `/api/servers/${srv.id}/trust`, { fingerprint: probe.fingerprint });
 
+const verified = await api('POST', `/api/servers/${srv.id}/test`);
+check('trusted SSH authentication succeeds', verified.ok && verified.matches, verified);
 const tools = await client.listTools();
 check('tools listed', tools.tools.length >= 14, tools.tools.map((t) => t.name));
 
@@ -82,8 +84,21 @@ await new Promise((res) => setTimeout(res, 2500));
 r = await call('exec_command', { server: 'smoke-local', command: `ps -eo args | grep -x 'sleep 30' || echo none` });
 check('timed-out process is gone', textOf(r).includes('none'), textOf(r));
 
-r = await call('exec_command', { server: 'smoke-local', command: 'rm -rf /' });
-check('blacklist blocks rm -rf /', r.isError && textOf(r).includes('拦截'), textOf(r));
+const { policy } = await api('GET', '/api/policy');
+const marker = `mcp_smoke_block_${Date.now()}`;
+const blockedFile = `/tmp/${marker}`;
+try {
+  await api('PUT', '/api/policy', {
+    commandBlacklist: [...policy.commandBlacklist, { pattern: marker, description: 'smoke test' }],
+    blockedPaths: [...policy.blockedPaths, blockedFile],
+  });
+  r = await call('exec_command', { server: 'smoke-local', command: `echo ${marker}` });
+  check('blacklist blocks a marked echo', r.isError && textOf(r).includes('拦截'), textOf(r));
+  r = await call('read_file', { server: 'smoke-local', path: blockedFile });
+  check('blocked path', r.isError && textOf(r).includes('禁止'), textOf(r));
+} finally {
+  await api('PUT', '/api/policy', policy);
+}
 
 r = await call('exec_command', { server: 'smoke-local', command: 'seq 1 200000' });
 check('large output truncated', textOf(r).includes('省略') && textOf(r).includes('200000'), textOf(r).slice(0, 300));
@@ -118,6 +133,23 @@ r = await call('exec_command', { server: 'smoke-local', command: 'sudo -k; sudo 
 check('stored sudo password used automatically', textOf(r).includes('root') && (await api<any[]>('GET', '/api/sudo')).length === 0, textOf(r));
 
 // --- files ---
+await api('PUT', `/api/servers/${srv.id}`, { ...full, defaultSudo: true });
+r = await call('exec_command', { server: 'smoke-local', command: 'id -u && whoami' });
+check('per-server default sudo applies to each command', !r.isError && textOf(r).includes('0\nroot'), textOf(r));
+r = await call('exec_command', { server: 'smoke-local', command: '(id -u && whoami); exec id -u' });
+check('default sudo supports nested shells and exec', !r.isError && textOf(r).includes('0\nroot\n0'), textOf(r));
+r = await call('exec_batch', { servers: ['smoke-local'], command: 'id -un' });
+check('batch ignores per-server default sudo', !r.isError && textOf(r).includes(env('SSH_USER')), textOf(r));
+r = await call('start_task', { server: 'smoke-local', command: 'id -u' });
+const elevatedTaskId = JSON.parse(textOf(r)).task_id;
+for (let i = 0; i < 40; i++) {
+  r = await call('get_task_output', { task_id: elevatedTaskId, wait_ms: 300 });
+  if (textOf(r).includes('state: ok')) break;
+  await new Promise(resolve => setTimeout(resolve, 100));
+}
+const jobOutput = textOf(r).split('--- output ---\n')[1] ?? '';
+check('single-host background task inherits default sudo', textOf(r).includes('state: ok') && jobOutput.split('\n').includes('0'), textOf(r));
+await api('PUT', `/api/servers/${srv.id}`, { ...full, defaultSudo: false });
 const dir = `/tmp/smoke-${Date.now()}`;
 r = await call('make_dir', { server: 'smoke-local', path: dir });
 r = await call('write_file', { server: 'smoke-local', path: `${dir}/a.txt`, content: 'line1\nline2\nline3\n' });
@@ -132,13 +164,12 @@ r = await call('list_dir', { server: 'smoke-local', path: dir });
 check('list_dir shows backup', textOf(r).includes('a.txt.bak'), textOf(r));
 r = await call('write_file', { server: 'smoke-local', path: `${dir}/a.txt`, content: 'x', mode: 'create' });
 check('create refuses existing', r.isError, textOf(r));
-r = await call('read_file', { server: 'smoke-local', path: '/etc/shadow' });
-check('blocked path', r.isError && textOf(r).includes('禁止'), textOf(r));
-r = await call('write_file', { server: 'smoke-local', path: '/etc/mcp-smoke.conf', content: 'k=v\n', use_sudo: true });
-check('sudo write to /etc', !r.isError, textOf(r));
-r = await call('read_file', { server: 'smoke-local', path: '/etc/mcp-smoke.conf', use_sudo: true });
+const rootFile = `${dir}/sudo-fixture.conf`;
+r = await call('write_file', { server: 'smoke-local', path: rootFile, content: 'k=v\n', use_sudo: true });
+check('sudo write to temporary fixture', !r.isError, textOf(r));
+r = await call('read_file', { server: 'smoke-local', path: rootFile, use_sudo: true });
 check('sudo read', textOf(r).includes('k=v'), textOf(r));
-r = await call('remove_path', { server: 'smoke-local', path: '/etc/mcp-smoke.conf', use_sudo: true });
+r = await call('remove_path', { server: 'smoke-local', path: rootFile, use_sudo: true });
 check('sudo remove', !r.isError, textOf(r));
 r = await call('remove_path', { server: 'smoke-local', path: dir, recursive: true });
 check('remove dir', !r.isError, textOf(r));
@@ -187,6 +218,78 @@ await c2.connect(new StreamableHTTPClientTransport(new URL(BASE + '/mcp'), { req
 r = await c2.callTool({ name: 'exec_command', arguments: { server: 'smoke-local', command: 'id' } });
 check('token scope enforced', r.isError && textOf(r).includes('无权'), textOf(r));
 await c2.close();
+
+// --- tool scope ---
+const connectWith = async (tok: string) => {
+  const c = new Client({ name: 'smoke-tools', version: '0' });
+  await c.connect(new StreamableHTTPClientTransport(new URL(BASE + '/mcp'), { requestInit: { headers: { Authorization: `Bearer ${tok}` } } }));
+  return c;
+};
+const names = (l: { tools: { name: string }[] }) => l.tools.map((t) => t.name);
+
+const defaultNames = names(tools);
+check('default token has no server-management tools', !defaultNames.includes('add_server') && !defaultNames.includes('delete_server'), defaultNames);
+
+const limited = await api('POST', '/api/tokens', { name: 'smoke-limited', toolScope: ['exec_command'] });
+const c3 = await connectWith(limited.token);
+r = await c3.callTool({ name: 'exec_command', arguments: { server: 'smoke-local', command: 'echo allowed' } });
+check('allowed tool works', textOf(r).includes('allowed'), textOf(r));
+r = await c3.callTool({ name: 'read_file', arguments: { server: 'smoke-local', path: '/etc/hostname' } });
+check('disallowed tool rejected', r.isError && textOf(r).includes('无权使用工具'), textOf(r));
+r = await c3.callTool({ name: 'list_servers', arguments: {} });
+check('list_servers always available', !r.isError && textOf(r).includes('smoke-local'), textOf(r));
+await c3.close();
+
+const badScope = await fetch(BASE + '/api/tokens', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', cookie },
+  body: JSON.stringify({ name: 'smoke-bad', toolScope: ['no_such_tool'] }),
+});
+check('unknown tool key rejected', badScope.status === 400);
+
+const mgr = await api('POST', '/api/tokens', { name: 'smoke-manager', toolScope: ['manage_servers'] });
+const c4 = await connectWith(mgr.token);
+const mgrNames = names(await c4.listTools());
+check('manage token lists add/update/delete_server', ['add_server', 'update_server', 'delete_server'].every((n) => mgrNames.includes(n)), mgrNames);
+r = await c4.callTool({
+  name: 'add_server',
+  arguments: { name: 'smoke-added', host: '127.0.0.1', port: 2222, username: 'devops', auth_type: 'password', secret: env('SSH_PASS'), tags: ['smoke-added'] },
+});
+check('add_server creates server', !r.isError && textOf(r).includes('smoke-added'), textOf(r));
+check('add_server response has no secret', !textOf(r).includes(env('SSH_PASS')), textOf(r));
+r = await c4.callTool({ name: 'add_server', arguments: { name: 'smoke-added', host: 'x', username: 'u', auth_type: 'password' } });
+check('add_server rejects duplicate name', r.isError, textOf(r));
+r = await c4.callTool({ name: 'update_server', arguments: { name: 'smoke-added', new_name: 'smoke-renamed', description: 'renamed by mcp' } });
+check('update_server renames', !r.isError && textOf(r).includes('smoke-renamed'), textOf(r));
+const afterUpdate = (await api<any[]>('GET', '/api/servers')).find((s) => s.name === 'smoke-renamed');
+check('update_server keeps stored credential', afterUpdate?.hasSecret === true && afterUpdate?.description === 'renamed by mcp', afterUpdate);
+r = await c4.callTool({ name: 'exec_command', arguments: { server: 'smoke-local', command: 'id' } });
+check('manage-only token cannot exec', r.isError && textOf(r).includes('无权使用工具'), textOf(r));
+r = await c4.callTool({ name: 'delete_server', arguments: { name: 'smoke-renamed' } });
+check('delete_server removes server', !r.isError && !(await api<any[]>('GET', '/api/servers')).some((s) => s.name === 'smoke-renamed'), textOf(r));
+await c4.close();
+
+const manageAudit = await api('GET', '/api/audit?kind=manage&pageSize=20');
+check(
+  'server management audited',
+  ['add_server', 'update_server', 'delete_server'].every((a) => manageAudit.rows.some((x: any) => x.action === a && x.status === 'ok')),
+  manageAudit.rows.map((x: any) => `${x.action}:${x.status}`),
+);
+
+// Changing tool scope from the panel drops the token's sessions; a reconnect sees the new scope.
+const c5 = await connectWith(limited.token);
+await api('PUT', `/api/tokens/${limited.record.id}`, { toolScope: ['exec_command', 'manage_servers'] });
+let staleFailed = false;
+try {
+  await c5.listTools();
+} catch {
+  staleFailed = true;
+}
+check('scope change closes existing session', staleFailed);
+await c5.close().catch(() => {});
+const c6 = await connectWith(limited.token);
+check('reconnect sees new scope', names(await c6.listTools()).includes('add_server'));
+await c6.close();
 
 const unauth = await fetch(BASE + '/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
 check('mcp requires token', unauth.status === 401);

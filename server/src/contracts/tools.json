@@ -1,0 +1,130 @@
+[
+  {
+    "key": "exec_command",
+    "label": "执行命令",
+    "group": "命令",
+    "tools": [
+      "exec_command"
+    ]
+  },
+  {
+    "key": "exec_batch",
+    "label": "批量执行",
+    "group": "命令",
+    "tools": [
+      "exec_batch"
+    ]
+  },
+  {
+    "key": "start_task",
+    "label": "启动后台任务",
+    "group": "命令",
+    "tools": [
+      "start_task"
+    ]
+  },
+  {
+    "key": "get_task_output",
+    "label": "读取任务输出",
+    "group": "命令",
+    "tools": [
+      "get_task_output"
+    ],
+    "readOnly": true
+  },
+  {
+    "key": "list_tasks",
+    "label": "列出后台任务",
+    "group": "命令",
+    "tools": [
+      "list_tasks"
+    ],
+    "readOnly": true
+  },
+  {
+    "key": "kill_task",
+    "label": "终止后台任务",
+    "group": "命令",
+    "tools": [
+      "kill_task"
+    ]
+  },
+  {
+    "key": "list_dir",
+    "label": "列目录",
+    "group": "文件",
+    "tools": [
+      "list_dir"
+    ],
+    "readOnly": true
+  },
+  {
+    "key": "stat_path",
+    "label": "查看文件信息",
+    "group": "文件",
+    "tools": [
+      "stat_path"
+    ],
+    "readOnly": true
+  },
+  {
+    "key": "read_file",
+    "label": "读取文件",
+    "group": "文件",
+    "tools": [
+      "read_file"
+    ],
+    "readOnly": true
+  },
+  {
+    "key": "write_file",
+    "label": "写入文件",
+    "group": "文件",
+    "tools": [
+      "write_file"
+    ]
+  },
+  {
+    "key": "edit_file",
+    "label": "编辑文件",
+    "group": "文件",
+    "tools": [
+      "edit_file"
+    ]
+  },
+  {
+    "key": "make_dir",
+    "label": "创建目录",
+    "group": "文件",
+    "tools": [
+      "make_dir"
+    ]
+  },
+  {
+    "key": "remove_path",
+    "label": "删除文件或目录",
+    "group": "文件",
+    "tools": [
+      "remove_path"
+    ]
+  },
+  {
+    "key": "move_path",
+    "label": "移动或重命名",
+    "group": "文件",
+    "tools": [
+      "move_path"
+    ]
+  },
+  {
+    "key": "manage_servers",
+    "label": "增删改服务器",
+    "group": "管理",
+    "tools": [
+      "add_server",
+      "update_server",
+      "delete_server"
+    ],
+    "explicit": true
+  }
+]

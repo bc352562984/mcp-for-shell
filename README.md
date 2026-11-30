@@ -16,26 +16,32 @@
 - 登录密码、私钥和 sudo 密码用 AES-256-GCM 加密，主密钥来自 `MASTER_KEY` 或 `DATA_DIR/master.key`。
 - 首次连接必须在面板中确认主机指纹，之后指纹变化会拒绝连接。
 - 命令黑名单只用来挡住明显的误操作，不能替代最小权限账号。生产环境建议为 AI 使用专门的低权限用户。
-- **v1 只支持 HTTP**：令牌和密码以明文在网络上传输，只应在内网或 VPN 中使用。需要 HTTPS 时可设置 `TLS_ENABLED=true` 和 `TLS_CERT` / `TLS_KEY`，或者放在反向代理后面并设置 `TRUST_PROXY=true` 和 `PUBLIC_URL=https://...`。
+- 默认使用 HTTP，适用于受信任的内网或 VPN。启用 HTTPS 可设置 `TLS_ENABLED=true` 和 `TLS_CERT` / `TLS_KEY`，也可交给反向代理终止 TLS，并设置 `TRUST_PROXY=true` 和 `PUBLIC_URL=https://...`。
 
 ## 运行
 
-需要 Node.js 24 或更高版本（服务端直接运行 TypeScript，不需要构建）。
+后端使用 Go 1.26 或更高版本构建。HTTP、MCP、SSH/SFTP、任务、sudo 交互和 SQLite 在同一个 Go 进程内运行。
 
-```bash
-cp .env.example .env      # 至少设置 ADMIN_PASSWORD 和 PUBLIC_URL
-npm install
-npm run build             # 构建面板
-npm start                 # http://<host>:8787/ 为面板，/mcp 为 MCP 端点
+```sh
+cp .env.example .env
+go run ./cmd/mcp-for-shell
 ```
 
-`DATA_DIR` 必须放在 Linux 本地文件系统上。SQLite 的 WAL 模式在 WSL 的 `/mnt/<盘符>` 和 NFS 上会卡死。
+在构建机上运行 `npm ci && npm run build` 可生成管理面板 `web/dist`。部署 Linux ARM64 时，把该目录和下列命令生成的程序放在同一服务目录下，使用 `./mcp-for-shell -root .` 启动。目标机只需可执行程序、静态面板和配置。
 
-Docker：
-
-```bash
-docker compose up -d --build
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o mcp-for-shell ./cmd/mcp-for-shell
 ```
+
+默认端口为 8787，面板地址为 `/`，MCP 端点为 `/mcp`。`-root` 指定配置和数据根目录，`-env-file=` 可关闭环境文件加载。SQLite WAL 数据请使用本地文件系统。容器部署可运行 `docker compose up -d --build`。
+
+同一主机用多个端口并行运行时，给每个实例分别设置 `DATA_DIR` 和 `SESSION_COOKIE_NAME`，使面板登录会话与各自的数据目录对应。
+
+普通批量作业在非 root 的 Linux SSH 账户下使用 `/usr/bin/setpriv --no-new-privs` 启动，前台和后台批量均禁用 sudo。单机提权先通过独立的 sudo 验证步骤，再执行命令或启动 SFTP 子系统。首次探测返回待核对的 SSH 主机指纹，信任后再次测试即可验证登录凭据。
+
+从旧版迁移前，等待作业结束，停止旧进程并备份整个 `DATA_DIR` 和原有 `MASTER_KEY`。Go 后端沿用已有的数据库、密钥和令牌。若需回滚，停止 Go 进程后，在原环境执行 `npm run start:legacy`。切换后重新登录面板并建立 MCP 会话。
+
+`go test ./...` 运行 Go 测试。开发机可用 `npm run test:go-compat` 验证旧版到 Go 再回滚的兼容性，用 `sh server/test/go-smoke.sh` 在独立 Docker 容器中验证真实 OpenSSH 操作。
 
 ## 接入 MCP 客户端
 
@@ -135,7 +141,7 @@ claude mcp add --transport http mcp-shell http://<host>:8787/mcp --header "Autho
 }
 ```
 
-- `--allow-http`：v1 只提供 HTTP，`mcp-remote` 默认只允许 HTTPS 或 localhost，所以需要这个参数。启用 HTTPS 后可以去掉。
+- `--allow-http` 用于远程明文 HTTP 地址。启用 HTTPS 后可以去掉。
 - 令牌放在 `env` 里通过 `${MCP_SHELL_AUTH}` 引用，是为了避开部分客户端在 Windows 上对参数中空格的处理问题。
 
 ### 其他客户端
@@ -145,7 +151,7 @@ claude mcp add --transport http mcp-shell http://<host>:8787/mcp --header "Autho
 ## 开发
 
 ```bash
-npm run dev               # 服务端，文件变更后自动重启
+npm run dev               # 启动 Go 后端
 npm run dev:web           # 面板（Vite，端口 5173，/api 和 /mcp 代理到 8787）
 npm run typecheck
 ```
@@ -157,9 +163,15 @@ cd server
 ADMIN_PASSWORD=... SSH_HOST=127.0.0.1 SSH_PORT=2222 SSH_USER=devops SSH_PASS=... npm run smoke
 ```
 
+### 每台服务器的默认 sudo
+
+在“服务器管理”中勾选“默认使用 sudo 执行命令”，该主机的 `exec_command` 和单机 `start_task` 就会自动用 sudo 调用外部命令。新建或升级后的主机默认关闭此选项。`list_servers` 的 `default_sudo` 字段显示当前设置。
+
+远端 sudoers 仍逐条核对实际程序及参数。例如 `id -u && whoami` 会分别以 sudo 调用两个程序，显式写出的 sudo 会保留。工作目录、变量展开和重定向由登录账号的 shell 处理。若需以提权身份写文件，可使用文件工具的 `use_sudo`。只读模式会关闭默认 sudo。前台和后台批量作业都按普通账户执行。
+
 ## 已知限制
 
 - 后台任务保存在内存中，服务重启会中断运行中的任务（审计记录会标为“中断”）。
-- 命令由远端用户的登录 shell 执行，需要 POSIX 兼容的 shell（bash、sh、zsh）；fish 等 shell 下 sudo 接管不生效。
-- sudo 接管只对命令中直接出现的 `sudo` 生效，对脚本内部调用的 sudo 不生效。
+- 远端命令由 `/bin/sh` 解释。批量作业还需要目标主机提供 `/usr/bin/setpriv`。
+- 面板为命令行中显式写出或自动添加的 sudo 处理认证。外部脚本内部发起的 sudo 由远端处理。若目标机要求 sudo 密码并使用默认的终端时间戳，安装 util-linux 的 `/usr/bin/script` 可让管道、子 shell 和 `exec` 共用本次认证。
 - 终止超时或被 kill 的命令时，会向远端进程组发送 TERM 和 KILL；经 sudo 以 root 身份运行的子进程可能无法被普通用户杀掉。

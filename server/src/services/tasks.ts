@@ -68,6 +68,8 @@ function view(t: Task): TaskView {
 
 class TaskManager {
   private tasks = new Map<string, Task>();
+  private active = new Set<Promise<void>>();
+  private stopping = false;
 
   constructor() {
     setInterval(() => this.gc(), 60_000).unref();
@@ -90,6 +92,7 @@ class TaskManager {
     p: { command: string; cwd?: string; env?: Record<string, string>; timeoutMs?: number },
     extra: { batchId?: string } = {},
   ): TaskView {
+    if (this.stopping) throw new Error('服务正在关闭');
     if (this.runningCount() >= config.tasks.maxRunning) {
       throw new Error(`后台任务数已达上限 ${config.tasks.maxRunning}`);
     }
@@ -141,7 +144,7 @@ class TaskManager {
 
     let stdoutAll = '';
     let stderrAll = '';
-    execCommand(server, p.command, {
+    const execution = execCommand(server, p.command, {
       cwd: task.cwd,
       env: p.env,
       timeoutMs: Math.min(Math.max(p.timeoutMs ?? config.tasks.maxRuntimeMs, 1000), config.tasks.maxRuntimeMs),
@@ -183,8 +186,9 @@ class TaskManager {
       .finally(() => {
         task.finishedAt = Date.now();
         task.sudoRequest = null;
+        this.active.delete(execution);
       });
-
+    this.active.add(execution);
     return view(task);
   }
 
@@ -219,8 +223,10 @@ class TaskManager {
       .map(view);
   }
 
-  killAll() {
+  async stop() {
+    this.stopping = true;
     for (const t of this.tasks.values()) if (!t.finishedAt) t.abort.abort();
+    await Promise.allSettled(this.active);
   }
 }
 

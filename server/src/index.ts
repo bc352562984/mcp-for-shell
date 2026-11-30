@@ -1,3 +1,5 @@
+// Acquire before the config and repository modules generate a key or migrate the database.
+import './instance.ts';
 import fs from 'node:fs';
 import Fastify from 'fastify';
 import fastifyCookie from '@fastify/cookie';
@@ -5,6 +7,7 @@ import fastifyStatic from '@fastify/static';
 import { config } from './config.ts';
 import { auditRepo } from './repo/audit.ts';
 import { ensureAdmin } from './http/auth.ts';
+import { registerJsonParser } from './http/json-parser.ts';
 import { registerApi } from './http/api.ts';
 import { registerMcpRoute } from './http/mcp-route.ts';
 import { sshPool } from './ssh/pool.ts';
@@ -26,17 +29,7 @@ const app = Fastify({
 
 await app.register(fastifyCookie);
 
-// The MCP client sends content-type on DELETE (session close) with no body; treat it as undefined
-// instead of letting Fastify reject it with "Body cannot be empty".
-app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
-  const text = typeof body === 'string' ? body.trim() : '';
-  if (!text) return done(null, undefined);
-  try {
-    done(null, JSON.parse(text));
-  } catch (err) {
-    done(err as Error, undefined);
-  }
-});
+registerJsonParser(app);
 
 registerApi(app);
 registerMcpRoute(app);
@@ -67,8 +60,9 @@ if (admin.created && admin.password) {
 
 const shutdown = async (signal: string) => {
   app.log.info(`${signal} received, shutting down`);
-  taskManager.killAll();
-  await app.close();
+  const deadline = setTimeout(() => { sshPool.closeAll(); process.exit(0); }, 6000);
+  deadline.unref();
+  await Promise.all([app.close(), taskManager.stop()]);
   sshPool.closeAll();
   process.exit(0);
 };

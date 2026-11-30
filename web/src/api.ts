@@ -49,6 +49,7 @@ export interface Server {
   description: string;
   defaultCwd: string | null;
   readonly: boolean;
+  defaultSudo: boolean;
   blockedPaths: string[];
   enabled: boolean;
   createdAt: number;
@@ -60,9 +61,20 @@ export interface Token {
   name: string;
   prefix: string;
   serverScope: string[] | null;
+  /** null = all tools except explicit ones (manage_servers) */
+  toolScope: string[] | null;
   revoked: boolean;
   createdAt: number;
   lastUsedAt: number | null;
+}
+
+export interface ToolCatalogEntry {
+  key: string;
+  label: string;
+  group: string;
+  tools: string[];
+  explicit?: boolean;
+  readOnly?: boolean;
 }
 
 export interface SudoRequest {

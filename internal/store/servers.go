@@ -1,0 +1,200 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+const serverColumns = `id,name,host,port,username,auth_type AS authType,host_fingerprint AS hostFingerprint,
+ tags,description,default_cwd AS defaultCwd,readonly,default_sudo AS defaultSudo,blocked_paths AS blockedPaths,enabled,
+ created_at AS createdAt,updated_at AS updatedAt`
+const publicColumns = serverColumns + `, COALESCE(secret_enc != '',0) AS hasSecret,
+ COALESCE(passphrase_enc != '',0) AS hasPassphrase,COALESCE(sudo_password_enc != '',0) AS hasSudoPassword`
+
+func serverView(row map[string]any) error {
+	for _, k := range []string{"readonly", "defaultSudo", "enabled", "hasSecret", "hasPassphrase", "hasSudoPassword"} {
+		if v, ok := row[k]; ok {
+			row[k] = v == int64(1)
+		}
+	}
+	if err := decodeStringList(row, "tags"); err != nil {
+		return err
+	}
+	return decodeStringList(row, "blockedPaths")
+}
+
+func (s *Store) ListServers() ([]map[string]any, error) {
+	rows, err := queryRows(s.DB, "SELECT "+publicColumns+" FROM servers ORDER BY name")
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if err := serverView(row); err != nil {
+			return nil, err
+		}
+	}
+	return rows, nil
+}
+
+func publicServer(db queryer, id int64) (map[string]any, error) {
+	row, err := queryOne(db, "SELECT "+publicColumns+" FROM servers WHERE id=?", id)
+	if err != nil {
+		return nil, err
+	}
+	return row, serverView(row)
+}
+
+func (s *Store) Server(id int64) (map[string]any, error) { return publicServer(s.DB, id) }
+
+// ServerByName is for internal use and returns decrypted credentials.
+func (s *Store) ServerByName(name string) (map[string]any, error) {
+	row, err := queryOne(s.DB, "SELECT "+serverColumns+", secret_enc AS secret,passphrase_enc AS passphrase,sudo_password_enc AS sudoPassword FROM servers WHERE name=?", name)
+	if err != nil {
+		return nil, err
+	}
+	if err = serverView(row); err != nil {
+		return nil, err
+	}
+	for _, col := range []string{"secret", "passphrase", "sudoPassword"} {
+		if raw, ok := row[col].(string); ok && raw != "" {
+			row[col], err = Decrypt(s.key, raw)
+			if err != nil {
+				return nil, fmt.Errorf("decrypting %s: %w", col, err)
+			}
+		} else {
+			row[col] = nil
+		}
+	}
+	return row, nil
+}
+
+func encodeList(value any, nullable bool) (any, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var items []string
+	if err = json.Unmarshal(encoded, &items); err != nil {
+		return nil, err
+	}
+	if items == nil {
+		if nullable {
+			return nil, nil
+		}
+		return "[]", nil
+	}
+	return string(encoded), nil
+}
+
+// prepareServer normalizes JSON fields and stages encrypted credential updates.
+// Omitted credentials retain the original ciphertext; explicit null clears it.
+func (s *Store) prepareServer(data, input map[string]any) error {
+	for _, k := range []string{"name", "host", "port", "username", "authType", "description", "defaultCwd", "enabled", "readonly", "defaultSudo"} {
+		if v, ok := input[k]; ok {
+			data[k] = v
+		}
+	}
+	if data["readonly"] == true || data["readonly"] == int64(1) {
+		data["defaultSudo"] = false
+	}
+	for _, k := range []string{"tags", "blockedPaths"} {
+		if v, ok := input[k]; ok {
+			encoded, err := encodeList(v, false)
+			if err != nil {
+				return err
+			}
+			data[k] = encoded
+		}
+	}
+	for _, k := range []string{"secret", "sudoPassword", "passphrase"} {
+		v, present := input[k]
+		if !present {
+			continue
+		}
+		if v == nil || v == "" {
+			data[k] = nil
+			continue
+		}
+		plain, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("%s must be a string or null", k)
+		}
+		encrypted, err := Encrypt(s.key, plain)
+		if err != nil {
+			return err
+		}
+		data[k] = encrypted
+	}
+	return nil
+}
+
+func serverConflict(err error) error {
+	var sqliteErr interface{ Code() int }
+	if errors.As(err, &sqliteErr) && sqliteErr.Code() == 2067 {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *Store) CreateServer(input map[string]any) (map[string]any, error) {
+	data := map[string]any{"port": 22, "authType": "password", "description": "", "readonly": false, "defaultSudo": false, "enabled": true, "tags": "[]", "blockedPaths": "[]"}
+	if err := s.prepareServer(data, input); err != nil {
+		return nil, err
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	ts := now()
+	res, err := tx.Exec(`INSERT INTO servers (name,host,port,username,auth_type,secret_enc,passphrase_enc,sudo_password_enc,tags,description,default_cwd,readonly,default_sudo,blocked_paths,enabled,created_at,updated_at)
+ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, data["name"], data["host"], data["port"], data["username"], data["authType"], data["secret"], data["passphrase"], data["sudoPassword"], data["tags"], data["description"], data["defaultCwd"], data["readonly"], data["defaultSudo"], data["blockedPaths"], data["enabled"], ts, ts)
+	if err != nil {
+		return nil, serverConflict(err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	return commitServer(tx, id)
+}
+
+func commitServer(tx *sql.Tx, id int64) (map[string]any, error) {
+	row, err := publicServer(tx, id)
+	if err != nil {
+		return nil, err
+	}
+	return row, tx.Commit()
+}
+
+func (s *Store) UpdateServer(id int64, input map[string]any) (map[string]any, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	data, err := queryOne(tx, "SELECT "+serverColumns+",secret_enc AS secret,passphrase_enc AS passphrase,sudo_password_enc AS sudoPassword FROM servers WHERE id=?", id)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.prepareServer(data, input); err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec(`UPDATE servers SET host_fingerprint=CASE WHEN host=? AND port=? THEN host_fingerprint ELSE NULL END,
+ name=?,host=?,port=?,username=?,auth_type=?,secret_enc=?,passphrase_enc=?,sudo_password_enc=?,tags=?,description=?,default_cwd=?,readonly=?,default_sudo=?,blocked_paths=?,enabled=?,updated_at=? WHERE id=?`,
+		data["host"], data["port"], data["name"], data["host"], data["port"], data["username"], data["authType"], data["secret"], data["passphrase"], data["sudoPassword"], data["tags"], data["description"], data["defaultCwd"], data["readonly"], data["defaultSudo"], data["blockedPaths"], data["enabled"], now(), id)
+	if err != nil {
+		return nil, serverConflict(err)
+	}
+	return commitServer(tx, id)
+}
+
+func (s *Store) SetFingerprint(id int64, fp *string) error {
+	return affected(s.DB.Exec("UPDATE servers SET host_fingerprint=?,updated_at=? WHERE id=?", fp, now(), id))
+}
+
+func (s *Store) DeleteServer(id int64) error {
+	return affected(s.DB.Exec("DELETE FROM servers WHERE id=?", id))
+}

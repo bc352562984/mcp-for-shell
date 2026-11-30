@@ -140,9 +140,13 @@ class MarkerScanner {
   }
 }
 
-function openExec(client: Client, script: string): Promise<ClientChannel> {
+function openExec(client: Client, script: string, onOpen?: (stream: ClientChannel) => void): Promise<ClientChannel> {
   return new Promise((resolve, reject) => {
-    client.exec(script, (err, stream) => (err ? reject(err) : resolve(stream)));
+    client.exec(script, (err, stream) => {
+      if (err) return reject(err);
+      onOpen?.(stream);
+      resolve(stream);
+    });
   });
 }
 
@@ -184,7 +188,6 @@ export async function execOnClient(client: Client, command: string, opts: ExecOp
   const sudoMarker = needSudo ? `__MCP_SUDO_${token}__` : null;
   const script = buildScript(command, opts, pidMarker, sudoMarker);
 
-  const stream = await openExec(client, script);
   const stdout = new HeadTail(opts.maxChars);
   const stderr = new HeadTail(opts.maxChars);
   let stdoutBytes = 0;
@@ -200,6 +203,17 @@ export async function execOnClient(client: Client, command: string, opts: ExecOp
   let sudoError: string | null = null;
   let usedSudo = false;
   let finished = false;
+  // ssh2 can deliver exit status and close in the same read as exec's reply.
+  // Install those listeners inside its callback, before resuming the await.
+  let markClosed!: () => void;
+  const closed = new Promise<void>((resolve) => { markClosed = resolve; });
+  const stream = await openExec(client, script, (channel) => {
+    channel.on('exit', (code: number | null, signal?: string) => {
+      exitCode = code ?? null;
+      exitSignal = signal ?? null;
+    });
+    channel.once('close', markClosed);
+  });
 
   // Timeout is paused while waiting for a human to type the sudo password.
   let remaining = opts.timeoutMs;
@@ -303,16 +317,12 @@ export async function execOnClient(client: Client, command: string, opts: ExecOp
     stderrBytes += chunk.length;
     emitErr(scanner.feed(errDecoder.write(chunk)));
   });
-  stream.on('exit', (code: number | null, signal?: string) => {
-    exitCode = code ?? null;
-    exitSignal = signal ?? null;
-  });
 
   // Commands without sudo get EOF on stdin right away so that stdin readers don't hang.
   if (!needSudo) stream.end();
   armTimer();
 
-  await new Promise<void>((resolve) => stream.on('close', () => resolve()));
+  await closed;
   finished = true;
   pauseTimer();
   opts.signal?.removeEventListener('abort', onAbort);

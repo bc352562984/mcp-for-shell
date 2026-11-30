@@ -8,10 +8,13 @@
     "web"
   ],
   "scripts": {
-    "dev": "npm run dev -w server",
+    "dev": "go run ./cmd/mcp-for-shell",
     "dev:web": "npm run dev -w web",
     "build": "npm run build -w web",
-    "start": "npm run start -w server",
+    "start": "go run ./cmd/mcp-for-shell",
+    "start:legacy": "npm run start -w server",
+    "start:go": "go run ./cmd/mcp-for-shell",
+    "test:go-compat": "node server/test/go-compat.mjs",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web"
   },
   "engines": {

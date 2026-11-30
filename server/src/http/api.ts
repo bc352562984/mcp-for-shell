@@ -3,10 +3,10 @@ import { z } from 'zod';
 import { auditRepo } from '../repo/audit.ts';
 import { serversRepo, type ServerInput, type ServerRecord } from '../repo/servers.ts';
 import { tokensRepo } from '../repo/tokens.ts';
+import { TOOL_CATALOG, TOOL_KEYS } from '../mcp/catalog.ts';
 import { getPolicy, setPolicy, DEFAULT_POLICY } from '../policy.ts';
-import { probeServer, sshPool } from '../ssh/pool.ts';
-import { sudoBroker } from '../sudo.ts';
-import { taskManager } from '../services/tasks.ts';
+import { sshPool } from '../ssh/pool.ts';
+import { registerRuntimeRoutes, runtimeOverview } from './runtime-routes.ts';
 import { config } from '../config.ts';
 import {
   adminUsername,
@@ -21,7 +21,7 @@ import {
   requireAdmin,
   SESSION_COOKIE,
 } from './auth.ts';
-import { closeTokenSessions, mcpSessionCount } from './mcp-route.ts';
+import { closeTokenSessions } from './mcp-route.ts';
 
 const serverSchema = z.object({
   name: z
@@ -97,10 +97,7 @@ export function registerApi(app: FastifyInstance) {
     r.get('/api/overview', async () => ({
       servers: serversRepo.listPublic().length,
       tokens: tokensRepo.list().filter((t) => !t.revoked).length,
-      mcpSessions: mcpSessionCount(),
-      runningTasks: taskManager.runningCount(),
-      pendingSudo: sudoBroker.list().length,
-      sshConnections: sshPool.status(),
+      ...runtimeOverview(),
       publicUrl: config.publicUrl,
       tls: config.tls.enabled,
     }));
@@ -139,19 +136,6 @@ export function registerApi(app: FastifyInstance) {
       return serversRepo.remove(id) ? { ok: true } : reply.code(404).send({ error: '不存在' });
     });
 
-    /** Connects once, reports the host key fingerprint and whether it matches the trusted one. */
-    r.post('/api/servers/:id/test', async (req, reply) => {
-      const { id } = idParam.parse(req.params);
-      const server = serversRepo.get(id);
-      if (!server) return reply.code(404).send({ error: '不存在' });
-      const res = await probeServer(server);
-      return {
-        ...res,
-        trusted: server.hostFingerprint,
-        matches: !!res.fingerprint && res.fingerprint === server.hostFingerprint,
-      };
-    });
-
     r.post('/api/servers/:id/trust', async (req, reply) => {
       const { id } = idParam.parse(req.params);
       const body = z.object({ fingerprint: z.string().regex(/^SHA256:[A-Za-z0-9+/]+$/).nullable() }).safeParse(req.body);
@@ -165,20 +149,40 @@ export function registerApi(app: FastifyInstance) {
     // ---------- tokens ----------
     r.get('/api/tokens', async () => tokensRepo.list());
 
+    r.get('/api/tools', async () => TOOL_CATALOG);
+
+    const scopeArray = z.array(z.string().trim().min(1)).nullable();
+    const toolScopeSchema = z
+      .array(z.string().refine((k) => TOOL_KEYS.has(k), '未知的工具'))
+      .nullable();
+
     r.post('/api/tokens', async (req, reply) => {
       const body = z
-        .object({ name: z.string().trim().min(1).max(64), serverScope: z.array(z.string()).nullable().default(null) })
+        .object({
+          name: z.string().trim().min(1).max(64),
+          serverScope: scopeArray.default(null),
+          toolScope: toolScopeSchema.default(null),
+        })
         .safeParse(req.body);
       if (!body.success) return bad(reply, body.error);
-      return tokensRepo.create(body.data.name, body.data.serverScope?.length ? body.data.serverScope : null);
+      return tokensRepo.create(
+        body.data.name,
+        body.data.serverScope?.length ? body.data.serverScope : null,
+        // [] is meaningful for tools (only list_servers), so it is kept rather than collapsed to null.
+        body.data.toolScope,
+      );
     });
 
     r.put('/api/tokens/:id', async (req, reply) => {
       const { id } = idParam.parse(req.params);
-      const body = z.object({ serverScope: z.array(z.string()).nullable() }).safeParse(req.body);
+      const body = z.object({ serverScope: scopeArray.optional(), toolScope: toolScopeSchema.optional() }).safeParse(req.body);
       if (!body.success) return bad(reply, body.error);
-      if (!tokensRepo.updateScope(id, body.data.serverScope?.length ? body.data.serverScope : null)) {
-        return reply.code(404).send({ error: '不存在' });
+      if (!tokensRepo.get(id)) return reply.code(404).send({ error: '不存在' });
+      if (body.data.serverScope !== undefined) {
+        tokensRepo.updateScope(id, body.data.serverScope?.length ? body.data.serverScope : null);
+      }
+      if (body.data.toolScope !== undefined) {
+        tokensRepo.updateToolScope(id, body.data.toolScope);
       }
       // Sessions cache the token's scope; drop them so the new scope applies.
       closeTokenSessions(id);
@@ -243,40 +247,7 @@ export function registerApi(app: FastifyInstance) {
       return auditRepo.stats(days);
     });
 
-    // ---------- tasks ----------
-    r.get('/api/tasks', async () => taskManager.list());
-
-    r.get('/api/tasks/:id', async (req, reply) => {
-      const { id } = z.object({ id: z.string() }).parse(req.params);
-      const { since } = z.object({ since: z.coerce.number().int().min(0).default(0) }).parse(req.query);
-      const out = taskManager.output(id, since, 200_000);
-      return out ?? reply.code(404).send({ error: '不存在或已过期' });
-    });
-
-    r.post('/api/tasks/:id/kill', async (req, reply) => {
-      const { id } = z.object({ id: z.string() }).parse(req.params);
-      return taskManager.kill(id) ? { ok: true } : reply.code(404).send({ error: '不存在或已结束' });
-    });
-
-    // ---------- sudo ----------
-    r.get('/api/sudo', async () => sudoBroker.list());
-
-    r.get('/api/sudo/:id', async (req, reply) => {
-      const { id } = z.object({ id: z.string() }).parse(req.params);
-      return sudoBroker.get(id) ?? reply.code(404).send({ error: '请求不存在、已处理或已过期' });
-    });
-
-    r.post('/api/sudo/:id', async (req, reply) => {
-      const { id } = z.object({ id: z.string() }).parse(req.params);
-      const body = z.object({ password: z.string().min(1) }).safeParse(req.body);
-      if (!body.success) return bad(reply, body.error);
-      return sudoBroker.submit(id, body.data.password) ? { ok: true } : reply.code(404).send({ error: '请求不存在、已处理或已过期' });
-    });
-
-    r.post('/api/sudo/:id/cancel', async (req, reply) => {
-      const { id } = z.object({ id: z.string() }).parse(req.params);
-      return sudoBroker.cancel(id) ? { ok: true } : reply.code(404).send({ error: '请求不存在' });
-    });
+    registerRuntimeRoutes(r);
 
     // ---------- policy ----------
     r.get('/api/policy', async () => ({ policy: getPolicy(), defaults: DEFAULT_POLICY }));

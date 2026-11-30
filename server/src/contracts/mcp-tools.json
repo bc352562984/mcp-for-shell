@@ -1,0 +1,750 @@
+[
+  {
+    "name": "list_servers",
+    "title": "列出服务器",
+    "description": "列出可访问服务器的名称、地址、标签、只读状态和单机命令默认 sudo 设置。凭据不会出现在结果中。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tag": {
+          "description": "只列出带该标签的服务器",
+          "type": "string"
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "exec_command",
+    "title": "执行命令",
+    "description": "在指定服务器上执行 shell 命令并等待结束，返回退出码、stdout、stderr。stdin 为空。命令中的 sudo 会自动处理：优先使用面板中保存的 sudo 密码；没有保存或密码错误时，会请用户在管理面板中输入，密码不会经过你（AI）。不要自己在命令里拼接密码，也不要用 sudo -S。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "string",
+          "description": "服务器名称（list_servers 返回的 name）"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "要执行的 shell 命令（由远端 /bin/sh 解释，可包含管道和 &&）"
+        },
+        "cwd": {
+          "description": "工作目录，默认使用服务器配置的默认目录或家目录",
+          "type": "string"
+        },
+        "env": {
+          "description": "额外的环境变量",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "timeout_ms": {
+          "description": "超时毫秒数，默认 60000，等待 sudo 密码的时间不计入",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "server",
+        "command"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "exec_batch",
+    "title": "批量执行",
+    "description": "在已登记的 Linux 服务器上以非 root 账户执行同一条命令。前台和后台批量作业均禁用提权。用 servers 指定名称列表，或用 tag 按标签选择（两者可同时使用取交集）。background=false 时等待全部完成并返回每台的结果；background=true 时为每台启动后台任务并立即返回 task_id。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "servers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tag": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "要执行的 shell 命令（由远端 /bin/sh 解释，可包含管道和 &&）"
+        },
+        "cwd": {
+          "description": "工作目录，默认使用服务器配置的默认目录或家目录",
+          "type": "string"
+        },
+        "env": {
+          "description": "额外的环境变量",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "timeout_ms": {
+          "description": "超时毫秒数，默认 60000，等待 sudo 密码的时间不计入",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "concurrency": {
+          "description": "并发数，默认 5",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "stop_on_error": {
+          "description": "某台失败后跳过尚未开始的服务器",
+          "type": "boolean"
+        },
+        "background": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "start_task",
+    "title": "启动后台任务",
+    "description": "在后台执行长时间运行的命令，立即返回 task_id。用 get_task_output 增量读取输出，用 kill_task 终止。服务重启会中断任务。命令中的 sudo 会自动处理：优先使用面板中保存的 sudo 密码；没有保存或密码错误时，会请用户在管理面板中输入，密码不会经过你（AI）。不要自己在命令里拼接密码，也不要用 sudo -S。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "要执行的 shell 命令（由远端 /bin/sh 解释，可包含管道和 &&）"
+        },
+        "cwd": {
+          "description": "工作目录，默认使用服务器配置的默认目录或家目录",
+          "type": "string"
+        },
+        "env": {
+          "description": "额外的环境变量",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "timeout_ms": {
+          "description": "最长运行时间，默认 6 小时",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "server",
+        "command"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_task_output",
+    "title": "读取任务输出",
+    "description": "读取后台任务的状态和输出（stdout 与 stderr 合并）。since 传上次返回的 next_offset 可只取新输出。state 为 waiting_sudo 时表示正在等用户在面板输入 sudo 密码。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "since": {
+          "description": "从该偏移量开始读取，默认 0",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "max_chars": {
+          "description": "本次最多返回的字符数，默认 20000",
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 200000
+        },
+        "wait_ms": {
+          "description": "任务仍在运行且没有新输出时，最多等待多少毫秒",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_tasks",
+    "title": "列出后台任务",
+    "description": "列出近期的后台任务及状态。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "only_running": {
+          "type": "boolean"
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "kill_task",
+    "title": "终止后台任务",
+    "description": "终止后台任务（向远端进程组发送 TERM，2 秒后 KILL）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_dir",
+    "title": "列目录",
+    "description": "列出远端目录内容（名称、类型、大小、权限、修改时间）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "server",
+        "path"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "stat_path",
+    "title": "查看文件信息",
+    "description": "查看远端路径的类型、大小、权限、属主和时间。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "server",
+        "path"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "read_file",
+    "title": "读取文件",
+    "description": "读取远端文本文件。可用 offset（起始行，从 1 开始）和 limit（行数）分段读取大文件。二进制文件只返回元信息。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "use_sudo": {
+          "description": "以 root 权限操作（用于 /etc 等登录用户无权限的路径），会触发 sudo 密码流程",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "server",
+        "path"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "write_file",
+    "title": "写入文件",
+    "description": "写入远端文件。mode=overwrite 覆盖（默认），append 追加，create 仅在文件不存在时创建。覆盖时先写临时文件再替换，保留原权限。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "overwrite",
+            "append",
+            "create"
+          ]
+        },
+        "backup": {
+          "description": "覆盖前把原文件复制为 <path>.bak",
+          "type": "boolean"
+        },
+        "use_sudo": {
+          "description": "以 root 权限操作（用于 /etc 等登录用户无权限的路径），会触发 sudo 密码流程",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "server",
+        "path",
+        "content"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "edit_file",
+    "title": "编辑文件",
+    "description": "把文件中的 old_text 替换为 new_text。old_text 必须与文件内容完全一致且唯一（除非 replace_all）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "old_text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "new_text": {
+          "type": "string"
+        },
+        "replace_all": {
+          "type": "boolean"
+        },
+        "backup": {
+          "type": "boolean"
+        },
+        "use_sudo": {
+          "description": "以 root 权限操作（用于 /etc 等登录用户无权限的路径），会触发 sudo 密码流程",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "server",
+        "path",
+        "old_text",
+        "new_text"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "make_dir",
+    "title": "创建目录",
+    "description": "创建远端目录。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "recursive": {
+          "type": "boolean"
+        },
+        "use_sudo": {
+          "description": "以 root 权限操作（用于 /etc 等登录用户无权限的路径），会触发 sudo 密码流程",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "server",
+        "path"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "remove_path",
+    "title": "删除文件或目录",
+    "description": "删除远端文件或目录。删除非空目录需要 recursive=true。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "recursive": {
+          "type": "boolean"
+        },
+        "use_sudo": {
+          "description": "以 root 权限操作（用于 /etc 等登录用户无权限的路径），会触发 sudo 密码流程",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "server",
+        "path"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "move_path",
+    "title": "移动或重命名",
+    "description": "移动或重命名远端文件或目录。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "use_sudo": {
+          "description": "以 root 权限操作（用于 /etc 等登录用户无权限的路径），会触发 sudo 密码流程",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "server",
+        "from",
+        "to"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "add_server",
+    "title": "添加服务器",
+    "description": "在管理面板中注册一台新服务器。凭据（密码、私钥、sudo 密码）服务端接收后立刻加密存储，不会出现在任何工具返回值里。添加后需在面板确认主机指纹才能执行命令。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "description": "服务器名称，只能包含字母、数字、点、下划线和短横线"
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "主机 IP 或域名"
+        },
+        "port": {
+          "default": 22,
+          "description": "SSH 端口，默认 22",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "登录用户名"
+        },
+        "auth_type": {
+          "type": "string",
+          "enum": [
+            "password",
+            "key"
+          ],
+          "description": "认证方式"
+        },
+        "secret": {
+          "description": "密码或私钥 PEM（服务端接收后立刻加密存储，不会出现在任何响应里）",
+          "type": "string"
+        },
+        "passphrase": {
+          "description": "私钥口令（仅 auth_type=key 时有效）",
+          "type": "string"
+        },
+        "sudo_password": {
+          "description": "sudo 密码，可选。设置后自动注入，不需要在面板手动输入",
+          "type": "string"
+        },
+        "tags": {
+          "default": [],
+          "description": "标签，用于 exec_batch 按标签选服务器",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "default": "",
+          "description": "说明，会展示给 AI",
+          "type": "string"
+        },
+        "default_cwd": {
+          "description": "默认工作目录",
+          "type": "string"
+        },
+        "readonly": {
+          "default": false,
+          "description": "只读模式，禁止写文件和 sudo",
+          "type": "boolean"
+        },
+        "blocked_paths": {
+          "default": [],
+          "description": "额外禁止访问的路径",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "host",
+        "username",
+        "auth_type"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "update_server",
+    "title": "修改服务器",
+    "description": "修改服务器的元信息（名称、说明、标签、默认目录、只读模式、启用状态）。不涉及凭据，凭据请在面板中修改。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "要修改的服务器名称（当前名称）"
+        },
+        "new_name": {
+          "description": "新名称（不改则省略）",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "description": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "readonly": {
+          "type": "boolean"
+        },
+        "blocked_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "delete_server",
+    "title": "删除服务器",
+    "description": "从面板中删除一台服务器。运行中的任务会被中断。此操作不可撤销。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "服务器名称"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  }
+]

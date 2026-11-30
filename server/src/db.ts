@@ -71,6 +71,8 @@ const migrations: string[] = [
   CREATE INDEX idx_audit_server ON audit_logs (server_id, ts);
   CREATE INDEX idx_audit_status ON audit_logs (status, ts);
   `,
+  /* migration 2: per-token tool allow-list */
+  `ALTER TABLE api_tokens ADD COLUMN tool_scope TEXT;`,
 ];
 
 function migrate() {

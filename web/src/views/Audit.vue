@@ -36,7 +36,7 @@ const filters = reactive({
 });
 const pagination = reactive({ page: 1, pageSize: 50 });
 
-const kindLabel: Record<string, string> = { exec: '命令', batch: '批量', task: '后台任务', file: '文件' };
+const kindLabel: Record<string, string> = { exec: '命令', batch: '批量', task: '后台任务', file: '文件', manage: '服务器管理' };
 
 function queryString(extra: Record<string, string | number> = {}) {
   const p = new URLSearchParams();

@@ -10,6 +10,7 @@ interface Session {
   transport: StreamableHTTPServerTransport;
   mcp: McpServer;
   tokenId: number;
+  scopes: string;
   lastSeen: number;
 }
 
@@ -64,8 +65,17 @@ export function closeTokenSessions(tokenId: number) {
   }
 }
 
-export function registerMcpRoute(app: FastifyInstance) {
+export function registerMcpRoute(app: FastifyInstance, mode: 'standalone' | 'private-worker' = 'standalone') {
   const authenticate = (req: FastifyRequest): ApiToken | null => {
+    if (mode === 'private-worker') {
+      // The worker's onRequest hook authenticates the Go process before this
+      // handler runs. Re-read current scopes and revocation without touching
+      // last_used_at a second time.
+      const id = req.headers['x-mcp-token-id'];
+      if (typeof id !== 'string' || !/^[1-9][0-9]*$/.test(id) || !Number.isSafeInteger(Number(id))) return null;
+      const token = tokensRepo.get(Number(id));
+      return token && !token.revoked ? token : null;
+    }
     const t = bearer(req);
     return t ? (tokensRepo.verify(t) ?? null) : null;
   };
@@ -74,13 +84,18 @@ export function registerMcpRoute(app: FastifyInstance) {
     const token = authenticate(req);
     if (!token) {
       reply.header('WWW-Authenticate', 'Bearer realm="mcp-for-shell"');
-      return rpcError(reply, 401, authFailureMessage(req));
+      return rpcError(reply, 401, mode === 'private-worker' ? 'API 令牌无效或已被吊销' : authFailureMessage(req));
     }
     const sessionId = req.headers['mcp-session-id'] as string | undefined;
     let session = sessionId ? sessions.get(sessionId) : undefined;
 
     if (sessionId && !session) return rpcError(reply, 404, '会话不存在或已过期，请重新初始化');
     if (session && session.tokenId !== token.id) return rpcError(reply, 403, '会话与令牌不匹配');
+    const scopes = JSON.stringify([token.serverScope, token.toolScope]);
+    if (session && session.scopes !== scopes) {
+      closeTokenSessions(token.id);
+      return rpcError(reply, 404, '令牌权限已变更，请重新初始化');
+    }
 
     if (!session) {
       if (req.method !== 'POST' || !isInitializeRequest(req.body)) {
@@ -90,7 +105,7 @@ export function registerMcpRoute(app: FastifyInstance) {
       const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {
-          sessions.set(id, { transport, mcp, tokenId: token.id, lastSeen: Date.now() });
+          sessions.set(id, { transport, mcp, tokenId: token.id, scopes, lastSeen: Date.now() });
         },
       });
       transport.onclose = () => {

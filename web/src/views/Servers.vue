@@ -3,6 +3,7 @@ import { h, onMounted, reactive, ref } from 'vue';
 import {
   NButton,
   NDataTable,
+  NCheckbox,
   NDrawer,
   NDrawerContent,
   NForm,
@@ -57,6 +58,7 @@ const emptyForm = () => ({
   description: '',
   defaultCwd: '',
   readonly: false,
+  defaultSudo: false,
   blockedPaths: [] as string[],
   enabled: true,
   hasSecret: false,
@@ -100,6 +102,7 @@ async function save() {
       description: form.description,
       defaultCwd: form.defaultCwd || null,
       readonly: form.readonly,
+      defaultSudo: !form.readonly && form.defaultSudo,
       blockedPaths: form.blockedPaths,
       enabled: form.enabled,
     };
@@ -248,6 +251,9 @@ const columns: DataTableColumns<Server> = [
             </NSwitch>
           </NSpace>
         </NFormItem>
+        <NFormItem>
+          <NCheckbox v-model:checked="form.defaultSudo" :disabled="form.readonly">默认使用 sudo 执行命令</NCheckbox>
+        </NFormItem>
         <NFormItem label="标签（用于批量执行）">
           <NDynamicTags v-model:value="form.tags" />
         </NFormItem>
@@ -262,7 +268,7 @@ const columns: DataTableColumns<Server> = [
         </NFormItem>
         <NSpace>
           <NFormItem label="只读模式（禁止写文件和 sudo）">
-            <NSwitch v-model:value="form.readonly" />
+            <NSwitch v-model:value="form.readonly" @update:value="value => { if (value) form.defaultSudo = false }" />
           </NFormItem>
           <NFormItem label="启用">
             <NSwitch v-model:value="form.enabled" />
@@ -283,7 +289,8 @@ const columns: DataTableColumns<Server> = [
     <NCard v-if="testResult" :title="`连接测试：${testResult.server.name}`" style="width: 560px" closable @close="testResult = null">
       <NSpace vertical>
         <NAlert v-if="testResult.ok" type="success" :show-icon="false">登录成功</NAlert>
-        <NAlert v-else type="error" :show-icon="false">连接失败：{{ testResult.error }}</NAlert>
+          <NAlert v-else-if="testResult.fingerprint && !testResult.trusted" type="info" :show-icon="false">已取得主机指纹。核对并信任后，再次测试即可验证登录凭据。</NAlert>
+          <NAlert v-else type="error" :show-icon="false">连接失败：{{ testResult.error }}</NAlert>
         <div v-if="testResult.fingerprint">
           <NText depth="3">服务器返回的主机指纹</NText>
           <div class="mono" style="margin-top: 4px">{{ testResult.fingerprint }}</div>

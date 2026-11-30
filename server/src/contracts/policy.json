@@ -1,0 +1,50 @@
+{
+  "commandBlacklist": [
+    {
+      "pattern": "\\brm\\s+(-[a-z]*\\s+)*-[a-z]*r[a-z]*f?[a-z]*\\s+(-[a-z]+\\s+)*(/|/\\*|~|\\$HOME)(\\s|$)",
+      "description": "递归删除根目录或家目录"
+    },
+    {
+      "pattern": "\\bmkfs(\\.\\w+)?\\b",
+      "description": "格式化文件系统"
+    },
+    {
+      "pattern": "\\bdd\\b.*\\bof=/dev/(sd|nvme|vd|xvd|hd|mmcblk)",
+      "description": "直接写块设备"
+    },
+    {
+      "pattern": ">\\s*/dev/(sd|nvme|vd|xvd|hd)[a-z0-9]*\\b",
+      "description": "重定向写块设备"
+    },
+    {
+      "pattern": "\\b(shutdown|poweroff|halt|reboot)\\b",
+      "description": "关机或重启"
+    },
+    {
+      "pattern": "\\binit\\s+[06]\\b",
+      "description": "切换运行级别关机或重启"
+    },
+    {
+      "pattern": ":\\(\\)\\s*\\{\\s*:\\|:&\\s*\\};:",
+      "description": "fork 炸弹"
+    },
+    {
+      "pattern": "\\bchmod\\s+(-[a-z]+\\s+)*[0-7]*777\\s+/(\\s|$)",
+      "description": "修改根目录权限"
+    },
+    {
+      "pattern": "\\b(passwd|chpasswd)\\b",
+      "description": "修改账户密码"
+    }
+  ],
+  "blockedPaths": [
+    "/etc/shadow",
+    "/etc/gshadow",
+    "/etc/sudoers",
+    "/etc/sudoers.d",
+    "/root/.ssh",
+    "/proc",
+    "/sys",
+    "/dev"
+  ]
+}

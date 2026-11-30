@@ -1,3 +1,4 @@
+import defaults from './contracts/policy.json' with { type: 'json' };
 import path from 'node:path';
 import { getSetting, setSetting } from './db.ts';
 import type { ServerRecord } from './repo/servers.ts';
@@ -14,20 +15,13 @@ export interface Policy {
   blockedPaths: string[];
 }
 
-export const DEFAULT_POLICY: Policy = {
-  commandBlacklist: [
-    { pattern: String.raw`\brm\s+(-[a-z]*\s+)*-[a-z]*r[a-z]*f?[a-z]*\s+(-[a-z]+\s+)*(/|/\*|~|\$HOME)(\s|$)`, description: '递归删除根目录或家目录' },
-    { pattern: String.raw`\bmkfs(\.\w+)?\b`, description: '格式化文件系统' },
-    { pattern: String.raw`\bdd\b.*\bof=/dev/(sd|nvme|vd|xvd|hd|mmcblk)`, description: '直接写块设备' },
-    { pattern: String.raw`>\s*/dev/(sd|nvme|vd|xvd|hd)[a-z0-9]*\b`, description: '重定向写块设备' },
-    { pattern: String.raw`\b(shutdown|poweroff|halt|reboot)\b`, description: '关机或重启' },
-    { pattern: String.raw`\binit\s+[06]\b`, description: '切换运行级别关机或重启' },
-    { pattern: String.raw`:\(\)\s*\{\s*:\|:&\s*\};:`, description: 'fork 炸弹' },
-    { pattern: String.raw`\bchmod\s+(-[a-z]+\s+)*[0-7]*777\s+/(\s|$)`, description: '修改根目录权限' },
-    { pattern: String.raw`\b(passwd|chpasswd)\b`, description: '修改账户密码' },
-  ],
-  blockedPaths: ['/etc/shadow', '/etc/gshadow', '/etc/sudoers', '/etc/sudoers.d', '/root/.ssh', '/proc', '/sys', '/dev'],
-};
+export const DEFAULT_POLICY: Policy = defaults;
+
+export function validatePatterns(patterns: Iterable<string>) {
+  for (const pattern of patterns) new RegExp(pattern, 'i');
+}
+
+validatePatterns(DEFAULT_POLICY.commandBlacklist.map((rule) => rule.pattern));
 
 const KEY = 'policy';
 
@@ -36,7 +30,7 @@ export function getPolicy(): Policy {
 }
 
 export function setPolicy(policy: Policy) {
-  for (const rule of policy.commandBlacklist) new RegExp(rule.pattern, 'i'); // throws on invalid regex
+  validatePatterns(policy.commandBlacklist.map((rule) => rule.pattern));
   setSetting(KEY, policy);
 }
 

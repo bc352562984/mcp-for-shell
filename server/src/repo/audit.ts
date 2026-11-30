@@ -1,7 +1,7 @@
 import { db, now } from '../db.ts';
 import { config } from '../config.ts';
 
-export type AuditKind = 'exec' | 'file' | 'task' | 'batch';
+export type AuditKind = 'exec' | 'file' | 'task' | 'batch' | 'manage';
 export type AuditStatus = 'running' | 'ok' | 'error' | 'blocked' | 'timeout' | 'killed' | 'interrupted';
 
 /** Who triggered an operation. */

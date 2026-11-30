@@ -2,13 +2,16 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { ApiToken } from '../repo/tokens.ts';
-import { serversRepo } from '../repo/servers.ts';
+import { serversRepo, type ServerInput } from '../repo/servers.ts';
 import { sudoBroker, type SudoRequest } from '../sudo.ts';
 import type { ExecResult } from '../ssh/exec.ts';
-import type { OpContext } from '../services/context.ts';
+import { assertServerAccess, type OpContext } from '../services/context.ts';
 import { fileOps, resolveServer, runExec, selectServers, statusOf } from '../services/ops.ts';
 import { runBatch, startBatchTasks } from '../services/batch.ts';
 import { taskManager } from '../services/tasks.ts';
+import { sshPool } from '../ssh/pool.ts';
+import { auditRepo } from '../repo/audit.ts';
+import { allowedTools } from './catalog.ts';
 
 const text = (t: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: t }], isError });
 const json = (v: unknown): CallToolResult => text(JSON.stringify(v, null, 2));
@@ -40,6 +43,16 @@ function safe<A>(fn: (args: A, extra: Extra) => Promise<CallToolResult>) {
   };
 }
 
+/** One finished audit row for a server-management action. */
+function logManage(ctx: OpContext, serverId: number, serverName: string, action: string, summary: string) {
+  const id = auditRepo.start({ actor: ctx.actor, serverId, serverName, kind: 'manage', action });
+  auditRepo.finish(id, { status: 'ok', durationMs: 0, summary });
+}
+
+function checkTool(allowed: Set<string>, toolName: string) {
+  if (!allowed.has(toolName)) throw new Error(`当前令牌无权使用工具 ${toolName}，请在面板的"令牌权限"里授权后重试`);
+}
+
 type Extra = {
   signal: AbortSignal;
   requestId: string | number;
@@ -51,6 +64,7 @@ const SUDO_NOTE =
   '命令中的 sudo 会自动处理：优先使用面板中保存的 sudo 密码；没有保存或密码错误时，会请用户在管理面板中输入，密码不会经过你（AI）。不要自己在命令里拼接密码，也不要用 sudo -S。';
 
 export function createMcpServer(token: ApiToken): McpServer {
+  const allowed = allowedTools(token.toolScope);
   const mcp = new McpServer(
     { name: 'mcp-for-shell', version: '0.1.0' },
     {
@@ -114,6 +128,7 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'exec_command');
       const server = resolveServer(ctx, a.server);
       const r = await runExec(ctx, server, { command: a.command, cwd: a.cwd, env: a.env, timeoutMs: a.timeout_ms });
       return text(formatExec(server.name, r), statusOf(r) !== 'ok');
@@ -139,6 +154,7 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'exec_batch');
       if (!a.servers?.length && !a.tag) return text('错误：必须指定 servers 或 tag', true);
       const servers = selectServers(ctx, { names: a.servers, tag: a.tag });
       if (!servers.length) return text('没有匹配的服务器', true);
@@ -183,6 +199,7 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'start_task');
       const server = resolveServer(ctx, a.server);
       const t = taskManager.start({ ...ctx, signal: undefined }, server, { command: a.command, cwd: a.cwd, env: a.env, timeoutMs: a.timeout_ms });
       return json({ task_id: t.id, server: t.serverName, state: t.state });
@@ -205,6 +222,7 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'get_task_output');
       const since = a.since ?? 0;
       const deadline = Date.now() + (a.wait_ms ?? 0);
       let out = taskManager.output(a.task_id, since, a.max_chars ?? 20_000, ctx);
@@ -240,6 +258,7 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'list_tasks');
       const list = taskManager
         .list(ctx)
         .filter((t) => !a.only_running || !t.finishedAt)
@@ -265,6 +284,7 @@ export function createMcpServer(token: ApiToken): McpServer {
       annotations: { destructiveHint: true },
     },
     safe(async (a, extra) => {
+      checkTool(allowed, 'kill_task');
       const ok = taskManager.kill(a.task_id, ctxFor(extra));
       return ok ? text(`已发送终止信号：${a.task_id}`) : text(`任务 ${a.task_id} 不存在或已结束`, true);
     }),
@@ -287,6 +307,7 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'list_dir');
       const server = resolveServer(ctx, a.server);
       const list = await fileOps.listDir(ctx, server, a.path);
       const lines = list.map((e) => `${e.type.padEnd(7)} ${e.mode} ${String(e.size).padStart(10)} ${new Date(e.mtime).toISOString()} ${e.name}`);
@@ -304,6 +325,7 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'stat_path');
       return json(await fileOps.stat(ctx, resolveServer(ctx, a.server), a.path));
     }),
   );
@@ -324,6 +346,7 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'read_file');
       const r = await fileOps.read(ctx, resolveServer(ctx, a.server), a.path, { offset: a.offset, limit: a.limit, useSudo: a.use_sudo });
       if (r.binary) return text(`${r.path} 是二进制文件（${r.size} 字节），不返回内容`);
       const head = `path: ${r.path}\nsize: ${r.size}\nlines: ${r.startLine}-${r.endLine}${r.totalLines !== null ? ` / ${r.totalLines}` : ''}${r.truncated ? '\nnote: 未读完，可用 offset 继续读取' : ''}`;
@@ -349,6 +372,7 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'write_file');
       const r = await fileOps.write(ctx, resolveServer(ctx, a.server), a.path, a.content, {
         mode: a.mode ?? 'overwrite',
         backup: a.backup ?? false,
@@ -376,6 +400,7 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'edit_file');
       const r = await fileOps.edit(ctx, resolveServer(ctx, a.server), a.path, {
         oldText: a.old_text,
         newText: a.new_text,
@@ -396,6 +421,7 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'make_dir');
       await fileOps.mkdir(ctx, resolveServer(ctx, a.server), a.path, a.recursive ?? true, a.use_sudo);
       return text(`已创建目录 ${a.path}`);
     }),
@@ -411,6 +437,7 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'remove_path');
       await fileOps.remove(ctx, resolveServer(ctx, a.server), a.path, a.recursive ?? false, a.use_sudo);
       return text(`已删除 ${a.path}`);
     }),
@@ -426,10 +453,133 @@ export function createMcpServer(token: ApiToken): McpServer {
     },
     safe(async (a, extra) => {
       const ctx = ctxFor(extra);
+      checkTool(allowed, 'move_path');
       await fileOps.rename(ctx, resolveServer(ctx, a.server), a.from, a.to, a.use_sudo);
       return text(`已移动 ${a.from} → ${a.to}`);
     }),
   );
+
+  // ---------- server management (only if token has manage_servers in toolScope) ----------
+
+  if (allowed.has('add_server')) {
+    const serverInputSchema = {
+      name: z.string().min(1).max(64).regex(/^[A-Za-z0-9._-]+$/).describe('服务器名称，只能包含字母、数字、点、下划线和短横线'),
+      host: z.string().min(1).max(255).describe('主机 IP 或域名'),
+      port: z.number().int().min(1).max(65535).default(22).describe('SSH 端口，默认 22'),
+      username: z.string().min(1).max(64).describe('登录用户名'),
+      auth_type: z.enum(['password', 'key']).describe('认证方式'),
+      secret: z.string().optional().describe('密码或私钥 PEM（服务端接收后立刻加密存储，不会出现在任何响应里）'),
+      passphrase: z.string().optional().describe('私钥口令（仅 auth_type=key 时有效）'),
+      sudo_password: z.string().optional().describe('sudo 密码，可选。设置后自动注入，不需要在面板手动输入'),
+      tags: z.array(z.string()).default([]).describe('标签，用于 exec_batch 按标签选服务器'),
+      description: z.string().default('').describe('说明，会展示给 AI'),
+      default_cwd: z.string().optional().describe('默认工作目录'),
+      readonly: z.boolean().default(false).describe('只读模式，禁止写文件和 sudo'),
+      blocked_paths: z.array(z.string()).default([]).describe('额外禁止访问的路径'),
+      enabled: z.boolean().default(true),
+    };
+
+    mcp.registerTool(
+      'add_server',
+      {
+        title: '添加服务器',
+        description: '在管理面板中注册一台新服务器。凭据（密码、私钥、sudo 密码）服务端接收后立刻加密存储，不会出现在任何工具返回值里。添加后需在面板确认主机指纹才能执行命令。',
+        inputSchema: serverInputSchema,
+        annotations: { destructiveHint: false, openWorldHint: false },
+      },
+      safe(async (a, extra) => {
+        const ctx = ctxFor(extra);
+        const existing = serversRepo.getByName(a.name);
+        if (existing) return text(`服务器名称 ${a.name} 已存在（id=${existing.id}）`, true);
+        const input: ServerInput = {
+          name: a.name,
+          host: a.host,
+          port: a.port,
+          username: a.username,
+          authType: a.auth_type,
+          secret: a.secret ?? null,
+          passphrase: a.passphrase ?? null,
+          sudoPassword: a.sudo_password ?? null,
+          tags: a.tags,
+          description: a.description,
+          defaultCwd: a.default_cwd ?? null,
+          readonly: a.readonly,
+          blockedPaths: a.blocked_paths,
+          enabled: a.enabled,
+        };
+        const created = serversRepo.create(input);
+        logManage(ctx, created.id, created.name, 'add_server', `${a.username}@${a.host}:${a.port}`);
+        return json({ ...created, note: '服务器已添加。请在管理面板的"服务器"页面点击"测试连接"确认并信任主机指纹，之后才能执行命令。' });
+      }),
+    );
+
+    mcp.registerTool(
+      'update_server',
+      {
+        title: '修改服务器',
+        description: '修改服务器的元信息（名称、说明、标签、默认目录、只读模式、启用状态）。不涉及凭据，凭据请在面板中修改。',
+        inputSchema: {
+          name: z.string().describe('要修改的服务器名称（当前名称）'),
+          new_name: z.string().min(1).max(64).regex(/^[A-Za-z0-9._-]+$/).optional().describe('新名称（不改则省略）'),
+          description: z.string().optional(),
+          tags: z.array(z.string()).optional(),
+          default_cwd: z.string().nullable().optional(),
+          readonly: z.boolean().optional(),
+          blocked_paths: z.array(z.string()).optional(),
+          enabled: z.boolean().optional(),
+        },
+        annotations: { destructiveHint: false },
+      },
+      safe(async (a, extra) => {
+        const ctx = ctxFor(extra);
+        const existing = serversRepo.getByName(a.name);
+        if (!existing) return text(`服务器 ${a.name} 不存在`, true);
+        assertServerAccess(ctx, existing);
+        if (a.new_name && a.new_name !== a.name && serversRepo.getByName(a.new_name)) {
+          return text(`名称 ${a.new_name} 已被其他服务器使用`, true);
+        }
+        const updated = serversRepo.update(existing.id, {
+          name: a.new_name ?? existing.name,
+          host: existing.host,
+          port: existing.port,
+          username: existing.username,
+          authType: existing.authType,
+          secret: undefined,
+          passphrase: undefined,
+          sudoPassword: undefined,
+          tags: a.tags ?? existing.tags,
+          description: a.description ?? existing.description,
+          defaultCwd: a.default_cwd !== undefined ? a.default_cwd : existing.defaultCwd,
+          readonly: a.readonly ?? existing.readonly,
+          blockedPaths: a.blocked_paths ?? existing.blockedPaths,
+          enabled: a.enabled ?? existing.enabled,
+        });
+        sshPool.retire(existing.id);
+        logManage(ctx, existing.id, existing.name, 'update_server', a.new_name && a.new_name !== a.name ? `→ ${a.new_name}` : '');
+        return json(updated);
+      }),
+    );
+
+    mcp.registerTool(
+      'delete_server',
+      {
+        title: '删除服务器',
+        description: '从面板中删除一台服务器。运行中的任务会被中断。此操作不可撤销。',
+        inputSchema: { name: z.string().describe('服务器名称') },
+        annotations: { destructiveHint: true },
+      },
+      safe(async (a, extra) => {
+        const ctx = ctxFor(extra);
+        const s = serversRepo.getByName(a.name);
+        if (!s) return text(`服务器 ${a.name} 不存在`, true);
+        assertServerAccess(ctx, s);
+        sshPool.retire(s.id);
+        serversRepo.remove(s.id);
+        logManage(ctx, s.id, s.name, 'delete_server', `${s.username}@${s.host}:${s.port}`);
+        return text(`服务器 ${a.name}（id=${s.id}）已删除`);
+      }),
+    );
+  }
 
   return mcp;
 }
