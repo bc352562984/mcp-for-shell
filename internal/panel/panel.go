@@ -55,9 +55,15 @@ func New(opts Options) http.Handler {
 	protected.HandleFunc("GET /api/auth/me", p.me)
 	protected.HandleFunc("POST /api/auth/password", p.password)
 	protected.HandleFunc("GET /api/overview", p.overview)
+	protected.HandleFunc("GET /api/environments", p.environments)
+	protected.HandleFunc("PUT /api/environments/order", p.reorderEnvironments)
+	protected.HandleFunc("POST /api/environments", p.saveEnvironment)
+	protected.HandleFunc("PUT /api/environments/{id}", p.saveEnvironment)
+	protected.HandleFunc("DELETE /api/environments/{id}", p.deleteEnvironment)
 	protected.HandleFunc("GET /api/servers", p.servers)
 	protected.HandleFunc("POST /api/servers", p.saveServer)
 	protected.HandleFunc("PUT /api/servers/{id}", p.saveServer)
+	protected.HandleFunc("PATCH /api/servers/{id}/environment", p.moveServer)
 	protected.HandleFunc("DELETE /api/servers/{id}", p.deleteServer)
 	protected.HandleFunc("POST /api/servers/{id}/trust", p.trust)
 	protected.HandleFunc("GET /api/tokens", p.tokens)
@@ -107,6 +113,8 @@ func result(w http.ResponseWriter, data any, err error) {
 		fail(w, http.StatusNotFound, "不存在")
 	case errors.Is(err, store.ErrConflict):
 		fail(w, http.StatusConflict, "名称已存在")
+	case errors.Is(err, store.ErrEnvironmentMissing):
+		fail(w, http.StatusConflict, "所选环境已不存在，请刷新后重新选择")
 	default:
 		log.Printf("panel storage or runtime error: %v", err)
 		fail(w, http.StatusInternalServerError, "操作失败")

@@ -44,6 +44,16 @@ func serverInput(raw map[string]json.RawMessage) (map[string]any, error) {
 		return nil, errors.New("authType 无效")
 	}
 	out["authType"] = authType
+	if v, present := raw["environmentId"]; present {
+		id, err := environmentID(v)
+		if err != nil {
+			return nil, err
+		}
+		out["environmentId"] = nil
+		if id != nil {
+			out["environmentId"] = *id
+		}
+	}
 	if v, present := raw["port"]; present {
 		var port int
 		if json.Unmarshal(v, &port) != nil || port < 1 || port > 65535 {

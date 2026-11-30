@@ -34,6 +34,11 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
   return data as T;
 }
 
+export interface ServerEnvironment {
+  id: number;
+  name: string;
+}
+
 export interface Server {
   id: number;
   name: string;
@@ -45,6 +50,8 @@ export interface Server {
   hasPassphrase: boolean;
   hasSudoPassword: boolean;
   hostFingerprint: string | null;
+  environmentId: number | null;
+  environment: string | null;
   tags: string[];
   description: string;
   defaultCwd: string | null;

@@ -10,12 +10,14 @@ import {
   NLayoutHeader,
   NLayoutContent,
   NMenu,
+  NDrawer,
+  NDrawerContent,
   NBadge,
   NButton,
   NSpace,
   zhCN,
   dateZhCN,
-  type MenuOption,
+  type MenuOption, type GlobalThemeOverrides,
 } from 'naive-ui';
 import { api, currentUser } from './api';
 
@@ -24,6 +26,14 @@ const router = useRouter();
 const pendingSudo = ref(0);
 
 const isPublic = computed(() => !!route.meta.public);
+const mobileMenu = ref(false);
+const theme: GlobalThemeOverrides = {
+  common: {
+    primaryColor: '#17664f', primaryColorHover: '#217b60', primaryColorPressed: '#104e3c', primaryColorSuppl: '#17664f',
+    borderRadius: '7px', fontFamily: "Inter, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+  },
+};
+watch(() => route.fullPath, () => { mobileMenu.value = false; });
 
 const link = (path: string, label: string, badge = false) => () =>
   h(RouterLink, { to: path }, { default: () => (badge && pendingSudo.value ? h(NBadge, { value: pendingSudo.value, offset: [12, 0] }, { default: () => label }) : label) });
@@ -73,28 +83,31 @@ async function logout() {
 </script>
 
 <template>
-  <NConfigProvider :locale="zhCN" :date-locale="dateZhCN">
+  <NConfigProvider :locale="zhCN" :date-locale="dateZhCN" :theme-overrides="theme">
     <NMessageProvider>
       <NDialogProvider>
         <RouterView v-if="isPublic" />
         <NLayout v-else has-sider style="height: 100vh">
-          <NLayoutSider bordered :width="200" content-style="padding: 12px 0">
-            <div class="brand">MCP Shell</div>
+          <NLayoutSider class="desktop-sider" bordered :width="200" content-style="padding: 12px 0">
+            <div class="brand"><span aria-hidden="true">›_</span>MCP Shell</div>
             <NMenu :options="menu" :value="activeKey" />
           </NLayoutSider>
           <NLayout>
             <NLayoutHeader bordered class="header">
-              <span class="title">{{ route.meta.title }}</span>
+              <div class="page-location"><button type="button" class="mobile-menu" aria-label="打开导航" @click="mobileMenu = true">☰</button><span class="title">{{ route.meta.title }}</span></div>
               <NSpace align="center">
                 <span class="muted">{{ currentUser }}</span>
                 <NButton size="small" quaternary @click="logout">退出</NButton>
               </NSpace>
             </NLayoutHeader>
-            <NLayoutContent content-style="padding: 20px" :native-scrollbar="false" style="height: calc(100vh - 53px)">
+            <NLayoutContent class="panel-content" :native-scrollbar="false" style="height: calc(100vh - 53px)">
               <RouterView />
             </NLayoutContent>
           </NLayout>
         </NLayout>
+        <NDrawer v-if="!isPublic" v-model:show="mobileMenu" placement="left" :width="234">
+          <NDrawerContent title="MCP Shell" closable><NMenu :options="menu" :value="activeKey" @update:value="mobileMenu = false" /></NDrawerContent>
+        </NDrawer>
       </NDialogProvider>
     </NMessageProvider>
   </NConfigProvider>
@@ -106,9 +119,21 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
 .brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   font-weight: 700;
   font-size: 18px;
   padding: 4px 24px 16px;
+}
+.brand > span { display: grid; place-items: center; width: 30px; height: 30px; background: #193f33; color: #d4efb9; border-radius: 8px; font: 700 18px/1 Consolas,monospace; letter-spacing: -2px; text-indent: -2px; }
+.page-location { display: flex; align-items:center; gap: 12px; }
+.mobile-menu { display: none; background: none; border: 0; font-size: 20px; cursor: pointer; }
+.panel-content.n-layout { background: #f4f7f4; }
+.panel-content > .n-scrollbar > .n-scrollbar-container > .n-scrollbar-content { box-sizing: border-box; padding: clamp(14px, 2.3vw, 34px); }
+@media (max-width: 700px) {
+  .desktop-sider.n-layout-sider { display: none; }
+  .mobile-menu { display: inline-block; }
 }
 .header {
   height: 52px;

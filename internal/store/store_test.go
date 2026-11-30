@@ -132,7 +132,7 @@ func TestMigrateVersionOneAndNewWrites(t *testing.T) {
 	}
 	defer s.Close()
 	var version int
-	if err = s.DB.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != 3 {
+	if err = s.DB.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != 4 {
 		t.Fatal(version, err)
 	}
 	old, err := s.Token(1)
@@ -303,11 +303,11 @@ func TestMissingOrMismatchedMasterKeyPreservesLegacyDatabase(t *testing.T) {
 	}
 	defer db.Close()
 	var version int
-	if err = db.DB.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != 3 {
+	if err = db.DB.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != 4 {
 		t.Fatal("verified database did not migrate", version, err)
 	}
 	rec, err := db.ServerByName("fixture")
-	if err != nil || rec["sudoPassword"] != "fixture credential" {
+	if err != nil || rec["sudoPassword"] != "fixture credential" || rec["environmentId"] != nil {
 		t.Fatal("original encrypted credential unavailable", err)
 	}
 }

@@ -2,12 +2,16 @@
   {
     "name": "list_servers",
     "title": "列出服务器",
-    "description": "列出可访问服务器的名称、地址、标签、只读状态和单机命令默认 sudo 设置。凭据不会出现在结果中。",
+    "description": "列出可访问服务器的名称、地址、所属环境、标签、只读状态和单机命令默认 sudo 设置。可按环境名称和标签筛选。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "tag": {
           "description": "只列出带该标签的服务器",
+          "type": "string"
+        },
+        "environment": {
+          "description": "按管理面板中的环境名称精确匹配；未分配环境的服务器用“未分组”",
           "type": "string"
         }
       },

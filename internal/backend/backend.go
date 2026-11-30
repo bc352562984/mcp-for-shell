@@ -275,11 +275,19 @@ func (b *Backend) call(ctx context.Context, t record, tool string, a record) (st
 	case "list_servers":
 		rows, err := b.db.ListServers()
 		list := []record{}
+		environment := str(a, "environment")
 		for _, s := range rows {
 			if !flag(s, "enabled") || !inScope(t, str(s, "name")) || (str(a, "tag") != "" && !slices.Contains(stringsOf(s, "tags"), str(a, "tag"))) {
 				continue
 			}
-			list = append(list, record{"name": s["name"], "address": fmt.Sprintf("%s@%s:%d", s["username"], s["host"], s["port"]), "tags": s["tags"], "description": s["description"], "default_cwd": s["defaultCwd"], "readonly": s["readonly"], "default_sudo": s["defaultSudo"], "host_key_trusted": str(s, "hostFingerprint") != "", "sudo_password_saved": s["hasSudoPassword"]})
+			groupName := str(s, "environment")
+			if groupName == "" {
+				groupName = "未分组"
+			}
+			if environment != "" && groupName != environment {
+				continue
+			}
+			list = append(list, record{"name": s["name"], "address": fmt.Sprintf("%s@%s:%d", s["username"], s["host"], s["port"]), "environment": s["environment"], "tags": s["tags"], "description": s["description"], "default_cwd": s["defaultCwd"], "readonly": s["readonly"], "default_sudo": s["defaultSudo"], "host_key_trusted": str(s, "hostFingerprint") != "", "sudo_password_saved": s["hasSudoPassword"]})
 		}
 		return jsonText(list), err
 	case "add_server", "update_server", "delete_server":

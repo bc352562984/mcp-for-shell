@@ -8,9 +8,10 @@ import (
 )
 
 const serverColumns = `id,name,host,port,username,auth_type AS authType,host_fingerprint AS hostFingerprint,
- tags,description,default_cwd AS defaultCwd,readonly,default_sudo AS defaultSudo,blocked_paths AS blockedPaths,enabled,
+ tags,description,default_cwd AS defaultCwd,readonly,default_sudo AS defaultSudo,blocked_paths AS blockedPaths,enabled,environment_id AS environmentId,
  created_at AS createdAt,updated_at AS updatedAt`
-const publicColumns = serverColumns + `, COALESCE(secret_enc != '',0) AS hasSecret,
+const publicColumns = serverColumns + `, (SELECT e.name FROM environments e WHERE e.id=servers.environment_id) AS environment,
+ COALESCE(secret_enc != '',0) AS hasSecret,
  COALESCE(passphrase_enc != '',0) AS hasPassphrase,COALESCE(sudo_password_enc != '',0) AS hasSudoPassword`
 
 func serverView(row map[string]any) error {
@@ -91,7 +92,7 @@ func encodeList(value any, nullable bool) (any, error) {
 // prepareServer normalizes JSON fields and stages encrypted credential updates.
 // Omitted credentials retain the original ciphertext; explicit null clears it.
 func (s *Store) prepareServer(data, input map[string]any) error {
-	for _, k := range []string{"name", "host", "port", "username", "authType", "description", "defaultCwd", "enabled", "readonly", "defaultSudo"} {
+	for _, k := range []string{"name", "host", "port", "username", "authType", "description", "defaultCwd", "enabled", "readonly", "defaultSudo", "environmentId"} {
 		if v, ok := input[k]; ok {
 			data[k] = v
 		}
@@ -130,10 +131,15 @@ func (s *Store) prepareServer(data, input map[string]any) error {
 	return nil
 }
 
-func serverConflict(err error) error {
+func inventoryError(err error) error {
 	var sqliteErr interface{ Code() int }
-	if errors.As(err, &sqliteErr) && sqliteErr.Code() == 2067 {
-		return ErrConflict
+	if errors.As(err, &sqliteErr) {
+		switch sqliteErr.Code() {
+		case 2067: // SQLITE_CONSTRAINT_UNIQUE
+			return ErrConflict
+		case 787: // SQLITE_CONSTRAINT_FOREIGNKEY on servers.environment_id
+			return ErrEnvironmentMissing
+		}
 	}
 	return err
 }
@@ -149,10 +155,10 @@ func (s *Store) CreateServer(input map[string]any) (map[string]any, error) {
 	}
 	defer tx.Rollback()
 	ts := now()
-	res, err := tx.Exec(`INSERT INTO servers (name,host,port,username,auth_type,secret_enc,passphrase_enc,sudo_password_enc,tags,description,default_cwd,readonly,default_sudo,blocked_paths,enabled,created_at,updated_at)
- VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, data["name"], data["host"], data["port"], data["username"], data["authType"], data["secret"], data["passphrase"], data["sudoPassword"], data["tags"], data["description"], data["defaultCwd"], data["readonly"], data["defaultSudo"], data["blockedPaths"], data["enabled"], ts, ts)
+	res, err := tx.Exec(`INSERT INTO servers (name,host,port,username,auth_type,secret_enc,passphrase_enc,sudo_password_enc,tags,description,default_cwd,readonly,default_sudo,blocked_paths,enabled,environment_id,created_at,updated_at)
+ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, data["name"], data["host"], data["port"], data["username"], data["authType"], data["secret"], data["passphrase"], data["sudoPassword"], data["tags"], data["description"], data["defaultCwd"], data["readonly"], data["defaultSudo"], data["blockedPaths"], data["enabled"], data["environmentId"], ts, ts)
 	if err != nil {
-		return nil, serverConflict(err)
+		return nil, inventoryError(err)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
@@ -183,10 +189,10 @@ func (s *Store) UpdateServer(id int64, input map[string]any) (map[string]any, er
 		return nil, err
 	}
 	_, err = tx.Exec(`UPDATE servers SET host_fingerprint=CASE WHEN host=? AND port=? THEN host_fingerprint ELSE NULL END,
- name=?,host=?,port=?,username=?,auth_type=?,secret_enc=?,passphrase_enc=?,sudo_password_enc=?,tags=?,description=?,default_cwd=?,readonly=?,default_sudo=?,blocked_paths=?,enabled=?,updated_at=? WHERE id=?`,
-		data["host"], data["port"], data["name"], data["host"], data["port"], data["username"], data["authType"], data["secret"], data["passphrase"], data["sudoPassword"], data["tags"], data["description"], data["defaultCwd"], data["readonly"], data["defaultSudo"], data["blockedPaths"], data["enabled"], now(), id)
+ name=?,host=?,port=?,username=?,auth_type=?,secret_enc=?,passphrase_enc=?,sudo_password_enc=?,tags=?,description=?,default_cwd=?,readonly=?,default_sudo=?,blocked_paths=?,enabled=?,environment_id=?,updated_at=? WHERE id=?`,
+		data["host"], data["port"], data["name"], data["host"], data["port"], data["username"], data["authType"], data["secret"], data["passphrase"], data["sudoPassword"], data["tags"], data["description"], data["defaultCwd"], data["readonly"], data["defaultSudo"], data["blockedPaths"], data["enabled"], data["environmentId"], now(), id)
 	if err != nil {
-		return nil, serverConflict(err)
+		return nil, inventoryError(err)
 	}
 	return commitServer(tx, id)
 }

@@ -16,7 +16,8 @@ import (
 //go:embed schema_v1.sql
 var firstMigration string
 
-var ErrConflict = errors.New("duplicate server name")
+var ErrConflict = errors.New("duplicate name")
+var ErrEnvironmentMissing = errors.New("environment no longer exists")
 
 type Store struct {
 	DB  *sql.DB
@@ -118,6 +119,13 @@ func migrate(db *sql.DB) error {
 		firstMigration,
 		"ALTER TABLE api_tokens ADD COLUMN tool_scope TEXT",
 		"ALTER TABLE servers ADD COLUMN default_sudo INTEGER NOT NULL DEFAULT 0 CHECK(default_sudo IN (0,1))",
+		`CREATE TABLE environments (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL COLLATE NOCASE UNIQUE
+		);
+		INSERT INTO environments(name) VALUES ('生产环境'), ('测试环境');
+		ALTER TABLE servers ADD COLUMN environment_id INTEGER REFERENCES environments(id) ON DELETE SET NULL;
+		CREATE INDEX servers_by_environment ON servers(environment_id);`,
 	}
 	if version < 0 || version > len(migrations) {
 		return fmt.Errorf("unsupported database schema version %d", version)

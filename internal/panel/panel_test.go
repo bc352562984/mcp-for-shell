@@ -150,6 +150,78 @@ func TestServerEditKeepsOmittedCredentials(t *testing.T) {
 	}
 }
 
+func TestEnvironmentOrder(t *testing.T) {
+	f := setup(t)
+	path := "/api/environments/order"
+	f.request("PUT", path, `{"previous":[1,2,0],"ids":[0,2,1]}`, 401)
+	f.login()
+	f.request("PUT", path, `{"previous":[1,2,0],"ids":[1,1,0]}`, 400)
+	f.request("PUT", path, `{"previous":[1,2,0],"ids":[null,2,1]}`, 400)
+	f.request("PUT", path, `{"previous":[1,2,0],"ids":[0,2,1]}`, 200)
+	f.request("PUT", path, `{"previous":[1,2,0],"ids":[2,1,0]}`, 409)
+	f.request("DELETE", "/api/environments/2", "", 200)
+	f.request("POST", "/api/environments", `{"name":"集成环境"}`, 200)
+	for url, want := range map[string]string{
+		"/api/environments": "[1 3]", "/api/environments?includeUngrouped=true": "[0 1 3]",
+	} {
+		var envs []struct{ ID int64 }
+		w := f.request("GET", url, "", 200)
+		if err := json.Unmarshal(w.Body.Bytes(), &envs); err != nil {
+			t.Fatal(err)
+		}
+		var ids []int64
+		for _, env := range envs {
+			ids = append(ids, env.ID)
+		}
+		if fmt.Sprint(ids) != want {
+			t.Fatalf("got %v, want %s", ids, want)
+		}
+	}
+}
+
+func TestEnvironmentMembership(t *testing.T) {
+	f := setup(t)
+	f.request("GET", "/api/environments", "", 401)
+	f.login()
+	base := `"name":"worker","host":"private.invalid","username":"ops","authType":"password"`
+	path := "/api/environments"
+	f.request("POST", path, `{"name":"未分组"}`, 400)
+	created := f.request("POST", path, `{"name":"  Staging  "}`, 200)
+	var env struct {
+		ID   int64
+		Name string
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &env); err != nil || env.Name != "Staging" || env.ID < 1 {
+		t.Fatal("invalid environment response", created.Body.String())
+	}
+	envPath := fmt.Sprintf("%s/%d", path, env.ID)
+	f.request("POST", path, `{"name":"staging"}`, 409)
+	f.request("POST", "/api/servers", "{"+base+`,"secret":"fixture","environmentId":"invalid"}`, 400)
+	member := fmt.Sprintf(`{"environmentId":%d}`, env.ID)
+	f.request("POST", "/api/servers", fmt.Sprintf(`{%s,"secret":"fixture","environmentId":%d}`, base, env.ID), 200)
+	f.request("PUT", envPath, `{"name":"预发布"}`, 200)
+	updated := f.request("PUT", "/api/servers/1", "{"+base+"}", 200)
+	if !strings.Contains(updated.Body.String(), `"environment":"预发布"`) {
+		t.Fatal("client omitting the new field lost membership")
+	}
+	retired := len(f.retired)
+	// A known revision lets the test detect invalidation even within one millisecond.
+	if _, err := f.db.DB.Exec("UPDATE servers SET updated_at=123 WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	movePath := "/api/servers/1/environment"
+	f.request("PATCH", movePath, `{}`, 400)
+	f.request("PATCH", movePath, `{"environmentId":999999}`, 409)
+	f.request("PATCH", movePath, `{"environmentId":null}`, 200)
+	f.request("PATCH", movePath, member, 200)
+	f.request("DELETE", envPath, "", 200)
+	row, err := f.db.ServerByName("worker")
+	if err != nil || row["environmentId"] != nil || row["secret"] != "fixture" || row["updatedAt"] != int64(123) || len(f.retired) != retired {
+		t.Fatal("changing the environment affected the server or runtime", err)
+	}
+	f.request("PATCH", movePath, member, 409)
+}
+
 func TestServerDefaultSudo(t *testing.T) {
 	f := setup(t)
 	f.login()

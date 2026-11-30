@@ -68,6 +68,19 @@ check('tools listed', tools.tools.length >= 14, tools.tools.map((t) => t.name));
 
 r = await call('list_servers', {});
 check('list_servers shows server', textOf(r).includes('smoke-local'));
+const checkEnv = await api('POST', '/api/environments', { name: `smoke-inventory-${srv.id}-${Date.now()}` });
+try {
+  await api('PATCH', `/api/servers/${srv.id}/environment`, { environmentId: checkEnv.id });
+  r = await call('list_servers', { environment: checkEnv.name, tag: 'smoke' });
+  const members = JSON.parse(textOf(r));
+  check('list_servers intersects environment and tag', members.length === 1 && members[0].name === srv.name && members[0].environment === checkEnv.name);
+  r = await call('list_servers', { environment: checkEnv.name, tag: 'missing-smoke-tag' });
+  check('nonmatching environment/tag intersection is empty', JSON.parse(textOf(r)).length === 0);
+} finally {
+  await api('DELETE', `/api/environments/${checkEnv.id}`);
+}
+r = await call('list_servers', { environment: '未分组', tag: 'smoke' });
+check('deleting environment returns server to ungrouped', JSON.parse(textOf(r)).some((s: any) => s.name === srv.name && s.environment === null));
 
 r = await call('exec_command', { server: 'smoke-local', command: 'echo hello; echo oops >&2; exit 3' });
 check('exec stdout/stderr/exit', textOf(r).includes('hello') && textOf(r).includes('oops') && textOf(r).includes('exit_code: 3') && r.isError, textOf(r));
