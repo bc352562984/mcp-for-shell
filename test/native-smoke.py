@@ -104,10 +104,7 @@ call('write_file',path=directory+'/sudo-file',content='fixture',use_sudo=True,**
 check('privileged SFTP',call('read_file',path=directory+'/sudo-file',use_sudo=True,**target).endswith('fixture'))
 call('remove_path',path=directory+'/sudo-file',use_sudo=True,**target)
 check('two registered targets, foreground batch','成功 2/2' in call('exec_batch',tag='native-smoke',command='uname -m'))
-check('batch kernel no-new-privileges','NoNewPrivs:\t1' in call('exec_batch',tag='native-smoke',command='cat /proc/self/status'))
-check('batch sudo blocked even with stored password','禁止' in call('exec_batch',ok=False,tag='native-smoke',command='sudo id -u'))
-refused=json.loads(call('exec_batch',tag='native-smoke',background=True,command='sudo id -u'))['tasks']
-check('background batch sudo blocked',all('error' in t for t in refused) and not api('GET','sudo'))
+check('batch uses stored sudo password',call('exec_batch',servers=['arm-a'],command='sudo id -u').rstrip().endswith('\n0'))
 jobs=json.loads(call('exec_batch',tag='native-smoke',background=True,command='echo task-output'))['tasks']
 for job in jobs:
     for _ in range(50):

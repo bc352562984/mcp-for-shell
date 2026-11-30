@@ -47,9 +47,18 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o mcp-for-shell ./cmd/
 
 批量作业与单机执行使用相同的提权规则：root 账户直接执行，开启默认 sudo 的主机自动提权，只读主机禁止 sudo。并发数由 `EXEC_BATCH_DEFAULT_CONCURRENCY`（默认 5）和 `EXEC_BATCH_MAX_CONCURRENCY`（默认 20）控制，调用时传入的 `concurrency` 超过上限会按上限执行。提权先通过独立的 sudo 验证步骤，再执行命令或启动 SFTP 子系统。首次探测返回待核对的 SSH 主机指纹，信任后再次测试即可验证登录凭据。
 
-从旧版迁移前，等待作业结束，停止旧进程并备份整个 `DATA_DIR` 和原有 `MASTER_KEY`。Go 后端沿用已有的数据库、密钥和令牌。若需回滚，停止 Go 进程后，在原环境执行 `npm run start:legacy`。切换后重新登录面板并建立 MCP 会话。
+从旧版迁移前，等待作业结束，停止旧进程并备份整个 `DATA_DIR` 和原有 `MASTER_KEY`。Go 后端沿用已有的数据库、密钥和令牌。若需回滚，停止 Go 进程后，用原部署版本、原配置和数据目录启动旧服务。切换后重新登录面板并建立 MCP 会话。
 
-`go test ./...` 运行 Go 测试。开发机可用 `npm run test:go-compat` 验证旧版到 Go 再回滚的兼容性，用 `sh server/test/go-smoke.sh` 在独立 Docker 容器中验证真实 OpenSSH 操作。
+`go test ./...` 运行 Go 测试。运行 `sh test/go-smoke.sh` 可在独立 Docker 容器中验证真实 OpenSSH 操作。验证旧版数据库、进程锁以及 Node → Go → Node 回滚时，在开发机准备固定版本的旧后端（需要 Node 24+）：
+
+```sh
+git worktree add --detach ../mcp-for-shell-legacy 48111f28fc9ccef3aed66adfff38be4c65e29c1e
+export MCP_LEGACY_ROOT="$(cd ../mcp-for-shell-legacy && pwd)"
+(cd "$MCP_LEGACY_ROOT" && npm ci)
+npm ci
+go test -count=1 ./...
+npm run test:go-compat
+```
 
 ## 接入 MCP 客户端
 
@@ -167,7 +176,6 @@ npm run typecheck
 端到端冒烟测试（需要一台可用的 sshd 和正在运行的服务）：
 
 ```bash
-cd server
 ADMIN_PASSWORD=... SSH_HOST=127.0.0.1 SSH_PORT=2222 SSH_USER=devops SSH_PASS=... npm run smoke
 ```
 

@@ -1,10 +1,15 @@
 // Both programs use the disposable DATA_DIR supplied by the Go test.
-import { ensureAdmin, checkAdmin } from '../../../server/src/http/auth.ts';
-import { auditRepo } from '../../../server/src/repo/audit.ts';
-import { serversRepo } from '../../../server/src/repo/servers.ts';
-import { tokensRepo } from '../../../server/src/repo/tokens.ts';
-import { getSetting } from '../../../server/src/db.ts';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
+
+const legacySource = path.join(process.env.MCP_LEGACY_ROOT, 'server/src');
+const load = file => import(pathToFileURL(path.join(legacySource, file)).href);
+const { ensureAdmin, checkAdmin } = await load('http/auth.ts');
+const { auditRepo } = await load('repo/audit.ts');
+const { serversRepo } = await load('repo/servers.ts');
+const { tokensRepo } = await load('repo/tokens.ts');
+const { getSetting } = await load('db.ts');
 
 const mode = process.argv[2];
 if (mode === 'seed') {

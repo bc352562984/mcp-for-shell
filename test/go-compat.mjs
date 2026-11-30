@@ -5,15 +5,18 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-const root = path.resolve(import.meta.dirname, '../..');
+const root = path.resolve(import.meta.dirname, '..');
+if (!process.env.MCP_LEGACY_ROOT) throw new Error('Set MCP_LEGACY_ROOT to the legacy checkout (see README.md)');
+const legacyRoot = path.resolve(process.env.MCP_LEGACY_ROOT);
 const scratch = await mkdtemp(path.join(tmpdir(), 'mcp-shell-compat-'));
 const dataDir = path.join(scratch, 'data');
-const nodeCommand = [process.execPath, path.join(root, 'server/src/index.ts')];
+const nodeCommand = [process.execPath, path.join(legacyRoot, 'server/src/index.ts')];
 const admin = 'compat-admin';
 const password = () => randomBytes(24).toString('base64url');
 const initialPassword = password();
@@ -135,7 +138,7 @@ async function inspectCredentials(expected) {
   // Import it only after pointing its config at our already-seeded, stopped database.
   process.env.DATA_DIR = dataDir;
   process.env.MASTER_KEY = '';
-  const { decryptOptional } = await import('../src/crypto.ts');
+  const { decryptOptional } = await import(pathToFileURL(path.join(legacyRoot, 'server/src/crypto.ts')).href);
   const db = new DatabaseSync(path.join(dataDir, 'mcp-shell.db'), { readOnly: true });
   try {
     const row = db.prepare('SELECT secret_enc, passphrase_enc, sudo_password_enc FROM servers WHERE name = ?').get(input.name);

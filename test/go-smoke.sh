@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run the Go image and a disposable OpenSSH fixture in one network-isolated container.
 set -eu
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/.."
 suffix=$(date +%s)-$$
 app=mcp-shell-smoke-app:$suffix
 fixture=mcp-shell-smoke-sshd:$suffix
@@ -21,14 +21,13 @@ WORKDIR /app
 COPY --from=app /usr/local/bin/mcp-for-shell /usr/local/bin/mcp-for-shell
 COPY --from=app /app/web/dist /app/web/dist
 COPY package.json package-lock.json ./
-COPY server/package.json server/
 COPY web/package.json web/
-RUN npm ci --omit=dev --no-audit --no-fund -w server
+RUN npm ci --no-audit --no-fund --workspaces=false
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server sudo procps \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/ssh/ssh_host_*_key* \
     && useradd --create-home --shell /bin/bash --groups sudo fixture
-COPY server/test/smoke.ts /app/server/test/smoke.ts
+COPY test/smoke.ts /app/test/smoke.ts
 DOCKERFILE
 docker run --rm --init --name "$container" --network none --tmpfs /data:uid=1000,gid=1000,mode=0700 \
   --entrypoint /bin/sh -i "$fixture" -eu <<'TEST'
@@ -60,5 +59,5 @@ then
   cat /tmp/mcp-smoke.log >&2
   exit 1
 fi
-node server/test/smoke.ts
+node test/smoke.ts
 TEST

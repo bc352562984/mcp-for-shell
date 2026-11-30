@@ -4,15 +4,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd cmd
 COPY internal internal
-COPY server/src/contracts server/src/contracts
 RUN CGO_ENABLED=0 go build -trimpath -o /out/mcp-for-shell ./cmd/mcp-for-shell
 
 FROM node:26-slim AS web
 WORKDIR /app
 COPY package.json package-lock.json ./
-COPY server/package.json server/
 COPY web/package.json web/
-RUN npm ci --no-audit --no-fund
+RUN npm ci -w web --no-audit --no-fund
 COPY web web
 RUN npm run build -w web
 

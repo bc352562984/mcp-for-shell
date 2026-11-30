@@ -46,6 +46,10 @@ func TestExclusiveAndReusable(t *testing.T) {
 }
 
 func TestStandaloneNodeAndGoExcludeEachOther(t *testing.T) {
+	root := os.Getenv("MCP_LEGACY_ROOT")
+	if root == "" {
+		t.Skip("set MCP_LEGACY_ROOT for legacy lock interoperability")
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node 24+ required for Node lock interoperability")
@@ -58,7 +62,7 @@ func TestStandaloneNodeAndGoExcludeEachOther(t *testing.T) {
 	if major < 24 {
 		t.Skip("original backend requires Node 24+")
 	}
-	root, err := filepath.Abs(filepath.Join("..", ".."))
+	root, err = filepath.Abs(root)
 	if err != nil {
 		t.Fatal(err)
 	}

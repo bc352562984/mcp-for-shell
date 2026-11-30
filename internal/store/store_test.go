@@ -17,6 +17,9 @@ import (
 )
 
 func TestExistingNodeDatabaseRoundTrip(t *testing.T) {
+	if os.Getenv("MCP_LEGACY_ROOT") == "" {
+		t.Skip("set MCP_LEGACY_ROOT for legacy database interoperability")
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node 24+ required for original-backend compatibility test")

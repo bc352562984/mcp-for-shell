@@ -9,7 +9,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"io"
 	"mcp-for-shell/internal/store"
-	"mcp-for-shell/server/src/contracts"
+	"mcp-for-shell/internal/contracts"
 	"net"
 	"regexp"
 	"strconv"

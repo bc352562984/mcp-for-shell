@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"regexp"
 
-	"mcp-for-shell/server/src/contracts"
+	"mcp-for-shell/internal/contracts"
 )
 
 type tool struct {

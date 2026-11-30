@@ -152,7 +152,7 @@ check('per-server default sudo applies to each command', !r.isError && textOf(r)
 r = await call('exec_command', { server: 'smoke-local', command: '(id -u && whoami); exec id -u' });
 check('default sudo supports nested shells and exec', !r.isError && textOf(r).includes('0\nroot\n0'), textOf(r));
 r = await call('exec_batch', { servers: ['smoke-local'], command: 'id -un' });
-check('batch ignores per-server default sudo', !r.isError && textOf(r).includes(env('SSH_USER')), textOf(r));
+check('batch inherits per-server default sudo', !r.isError && textOf(r).trimEnd().endsWith('\nroot'), textOf(r));
 r = await call('start_task', { server: 'smoke-local', command: 'id -u' });
 const elevatedTaskId = JSON.parse(textOf(r)).task_id;
 for (let i = 0; i < 40; i++) {

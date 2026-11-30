@@ -4,7 +4,6 @@
   "version": "0.1.0",
   "description": "Networked MCP server for running shell commands over SSH, with a web management panel",
   "workspaces": [
-    "server",
     "web"
   ],
   "scripts": {
@@ -12,12 +11,15 @@
     "dev:web": "npm run dev -w web",
     "build": "npm run build -w web",
     "start": "go run ./cmd/mcp-for-shell",
-    "start:legacy": "npm run start -w server",
     "start:go": "go run ./cmd/mcp-for-shell",
-    "test:go-compat": "node server/test/go-compat.mjs",
-    "typecheck": "npm run typecheck -w server && npm run typecheck -w web"
+    "test:go-compat": "node test/go-compat.mjs",
+    "typecheck": "npm run typecheck -w web",
+    "smoke": "node test/smoke.ts"
   },
   "engines": {
     "node": ">=24"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
   }
 }

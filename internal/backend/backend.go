@@ -18,7 +18,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcp-for-shell/internal/store"
-	"mcp-for-shell/server/src/contracts"
+	"mcp-for-shell/internal/contracts"
 )
 
 type record = map[string]any

@@ -1,4 +1,4 @@
-// Package contracts embeds the same JSON files imported by the Node backend.
+// Package contracts embeds the tool catalogs and default policy.
 package contracts
 
 import (
