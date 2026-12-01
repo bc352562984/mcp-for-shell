@@ -337,6 +337,18 @@ func (b *Backend) manage(t record, tool string, a record) (string, error) {
 	}
 	var s record
 	var err error
+	var environmentID *int64
+	_, environmentSet := a["environment"]
+	if environmentSet && tool != "delete_server" {
+		environmentID, err = b.resolveEnvironment(a["environment"])
+		if err != nil {
+			return "", err
+		}
+		input["environmentId"] = nil
+		if environmentID != nil {
+			input["environmentId"] = *environmentID
+		}
+	}
 	if tool == "add_server" {
 		for _, k := range []string{"name", "host", "port", "username", "auth_type", "secret", "passphrase", "sudo_password"} {
 			if v, ok := a[k]; ok {
@@ -352,12 +364,18 @@ func (b *Backend) manage(t record, tool string, a record) (string, error) {
 		s, err = b.db.ServerByName(name)
 		if err == nil {
 			id := s["id"].(int64)
+			environmentOnly := tool == "update_server" && environmentSet && len(input) == 1
 			if tool == "delete_server" {
 				err = b.db.DeleteServer(id)
+			} else if environmentOnly {
+				err = b.db.MoveServer(id, environmentID)
+				if err == nil {
+					s, err = b.db.Server(id)
+				}
 			} else {
 				s, err = b.db.UpdateServer(id, input)
 			}
-			if err == nil {
+			if err == nil && !environmentOnly {
 				b.RetireServer(id)
 			}
 		}
@@ -374,6 +392,29 @@ func (b *Backend) manage(t record, tool string, a record) (string, error) {
 	}
 	return jsonText(s), err
 }
+
+func (b *Backend) resolveEnvironment(value any) (*int64, error) {
+	if value == nil {
+		return nil, nil
+	}
+	name, ok := value.(string)
+	name = strings.TrimSpace(name)
+	if !ok || name == "" {
+		return nil, errors.New("environment 必须是已有环境名称、未分组或 null")
+	}
+	if name == "未分组" {
+		return nil, nil
+	}
+	id, err := b.db.EnvironmentID(name)
+	if errors.Is(err, store.ErrEnvironmentMissing) {
+		return nil, fmt.Errorf("环境 %q 不存在，请先在管理面板创建", name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
 func (b *Backend) audit(t, s record, kind, action string, extra record) (int64, error) {
 	ev := record{"source": "mcp", "tokenId": t["id"], "tokenName": t["name"], "serverId": s["id"], "serverName": s["name"], "kind": kind, "action": action}
 	maps.Copy(ev, extra)

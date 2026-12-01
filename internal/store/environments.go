@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -24,6 +25,16 @@ func listEnvironments(db queryer, includeUngrouped bool) ([]map[string]any, erro
 
 func (s *Store) ListEnvironments(includeUngrouped bool) ([]map[string]any, error) {
 	return listEnvironments(s.DB, includeUngrouped)
+}
+
+// Resolve names using the same collation as the environment name constraint.
+func (s *Store) EnvironmentID(name string) (int64, error) {
+	var id int64
+	err := s.DB.QueryRow("SELECT id FROM environments WHERE name=?", name).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrEnvironmentMissing
+	}
+	return id, err
 }
 
 // The order is a display preference. ID zero represents unassigned machines.

@@ -279,22 +279,26 @@ const mgr = await api('POST', '/api/tokens', { name: 'smoke-manager', toolScope:
 const c4 = await connectWith(mgr.token);
 const mgrNames = names(await c4.listTools());
 check('manage token lists add/update/delete_server', ['add_server', 'update_server', 'delete_server'].every((n) => mgrNames.includes(n)), mgrNames);
+const managedEnvironment = await api('POST', '/api/environments', { name: `smoke-managed-${srv.id}-${Date.now()}` });
 r = await c4.callTool({
   name: 'add_server',
-  arguments: { name: 'smoke-added', host: '127.0.0.1', port: 2222, username: 'devops', auth_type: 'password', secret: env('SSH_PASS'), tags: ['smoke-added'] },
+  arguments: { name: 'smoke-added', host: '127.0.0.1', port: 2222, username: 'devops', auth_type: 'password', secret: env('SSH_PASS'), environment: managedEnvironment.name, tags: ['smoke-added'] },
 });
 check('add_server creates server', !r.isError && textOf(r).includes('smoke-added'), textOf(r));
+check('add_server assigns environment and preserves tags', !r.isError && JSON.parse(textOf(r)).environment === managedEnvironment.name && JSON.parse(textOf(r)).tags.includes('smoke-added'), textOf(r));
 check('add_server response has no secret', !textOf(r).includes(env('SSH_PASS')), textOf(r));
 r = await c4.callTool({ name: 'add_server', arguments: { name: 'smoke-added', host: 'x', username: 'u', auth_type: 'password' } });
 check('add_server rejects duplicate name', r.isError, textOf(r));
-r = await c4.callTool({ name: 'update_server', arguments: { name: 'smoke-added', new_name: 'smoke-renamed', description: 'renamed by mcp' } });
+r = await c4.callTool({ name: 'update_server', arguments: { name: 'smoke-added', new_name: 'smoke-renamed', description: 'renamed by mcp', environment: null } });
 check('update_server renames', !r.isError && textOf(r).includes('smoke-renamed'), textOf(r));
 const afterUpdate = (await api<any[]>('GET', '/api/servers')).find((s) => s.name === 'smoke-renamed');
 check('update_server keeps stored credential', afterUpdate?.hasSecret === true && afterUpdate?.description === 'renamed by mcp', afterUpdate);
+check('update_server clears environment without clearing tags', afterUpdate?.environmentId === null && afterUpdate?.tags.includes('smoke-added'), afterUpdate);
 r = await c4.callTool({ name: 'exec_command', arguments: { server: 'smoke-local', command: 'id' } });
 check('manage-only token cannot exec', r.isError && textOf(r).includes('无权使用工具'), textOf(r));
 r = await c4.callTool({ name: 'delete_server', arguments: { name: 'smoke-renamed' } });
 check('delete_server removes server', !r.isError && !(await api<any[]>('GET', '/api/servers')).some((s) => s.name === 'smoke-renamed'), textOf(r));
+await api('DELETE', `/api/environments/${managedEnvironment.id}`);
 await c4.close();
 
 const manageAudit = await api('GET', '/api/audit?kind=manage&pageSize=20');
