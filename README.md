@@ -5,6 +5,7 @@
 ## 功能
 
 - **MCP 工具**：`list_servers`、`exec_command`、`exec_batch`、`start_task` / `get_task_output` / `list_tasks` / `kill_task`、`list_dir`、`stat_path`、`ssh_read_file`、`ssh_write_file`、`ssh_edit_file`、`make_dir`、`remove_path`、`move_path`
+- **服务器管理 MCP 工具**：有“增删改服务器”权限时可使用 `add_server`、`update_server`、`delete_server`、`test_server`；另行启用“确认首次 SSH 主机指纹”权限后可调用 `trust_server_fingerprint`。
 - **sudo 交互**：命令里的 `sudo` 会被自动接管。优先使用面板中保存的 sudo 密码；没有保存或密码错误时，在面板中实时输入（客户端支持 URL elicitation 时会直接弹出链接）。密码不经过 AI。兼容 sudo 和 sudo-rs。
 - **文件读写**：基于 SFTP；覆盖写入使用临时文件加 rename，保留原权限，可选 `.bak` 备份；`use_sudo` 可读写 root 文件。
 - **后台任务和批量执行**：长命令放到后台，增量读取输出；按名称或标签批量执行，可设并发数和失败即停。
@@ -14,7 +15,7 @@
 
 - MCP 端点需要 `Authorization: Bearer <令牌>`；面板使用单管理员账号，session cookie 为 HttpOnly + SameSite=Strict。
 - 登录密码、私钥和 sudo 密码用 AES-256-GCM 加密，主密钥来自 `MASTER_KEY` 或 `DATA_DIR/master.key`。
-- 首次连接必须在面板中确认主机指纹，之后指纹变化会拒绝连接。
+- 首次连接必须经用户核对并确认主机指纹（管理面板，或单独授权的 MCP `trust_server_fingerprint` 工具），之后指纹变化会拒绝连接。
 - 命令黑名单只用来挡住明显的误操作，不能替代最小权限账号。生产环境建议为 AI 使用专门的低权限用户。
 - 默认使用 HTTP，适用于受信任的内网或 VPN。启用 HTTPS 可设置 `TLS_ENABLED=true` 和 `TLS_CERT` / `TLS_KEY`，也可交给反向代理终止 TLS，并设置 `TRUST_PROXY=true` 和 `PUBLIC_URL=https://...`。
 
@@ -40,6 +41,16 @@
 `update_server` 同样支持 `environment`，例如 `{"name":"worker-01","environment":"测试环境"}`。新增时省略环境会放入“未分组”，修改时省略则保留原环境；传 `null` 或 `"未分组"` 可移出环境。环境名称会去掉首尾空白，按数据库名称规则匹配；空白或不存在的名称会报错，不会自动创建环境或留下部分修改。仅调整所属环境不会中断现有 SSH 连接或后台任务。更新服务后，需在 MCP 客户端刷新工具列表或重新连接以获取新参数。
 
 创建或编辑 API 令牌时，选择“按环境选择”，点击环境名称即可分页浏览其中的服务器。勾选环境会选中该环境所有页的服务器，“本页”只选当前页。搜索时，环境复选框作用于该环境所有匹配项。翻页、切换环境或清除搜索都保留已选项。授权按服务器名称保存，之后加入该环境的机器需单独勾选。令牌列表中可点击已授权台数分页查看名单。
+
+## 通过 MCP 验证 SSH 主机指纹
+
+1. 使用 `add_server` 注册服务器，不会自动信任主机。
+2. 调用 `test_server`，参数如 `{"name":"worker-01"}`。未信任时仅探测主机指纹（`status: "untrusted"`），不发送 SSH 登录凭据。
+3. 通过可信独立来源（例如服务器控制台的 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`，按协商的主机密钥类型选择对应公钥）核对完整 SHA256 指纹，并由用户明确确认。
+4. 可在管理面板信任，或给专用令牌单独勾选“确认首次 SSH 主机指纹”权限，调用 `trust_server_fingerprint`，传入服务器名称 `name` 和核对过的完整 `fingerprint`。服务端重新探测、一致后才首次保存；已有可信指纹不允许用 MCP 覆盖，指纹变化须停止连接并在管理面板核实处理。
+5. 再次调用 `test_server`；只有返回 `ok: true`、`matches: true`、`status: "verified"` 才表示 SSH 登录成功。
+
+`test_server` 属于现有的 `manage_servers` 权限；`trust_server_fingerprint` 是独立显式授权项，不会自动授予已有令牌。两者都遵守令牌服务器范围，并记录审计；不执行远程命令，不返回登录凭据。升级后重新连接 MCP 以获取工具列表。
 
 ## 运行
 

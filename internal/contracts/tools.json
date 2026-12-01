@@ -123,7 +123,17 @@
     "tools": [
       "add_server",
       "update_server",
-      "delete_server"
+      "delete_server",
+      "test_server"
+    ],
+    "explicit": true
+  },
+  {
+    "key": "trust_server_fingerprint",
+    "label": "确认首次 SSH 主机指纹",
+    "group": "管理",
+    "tools": [
+      "trust_server_fingerprint"
     ],
     "explicit": true
   }

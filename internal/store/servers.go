@@ -201,6 +201,19 @@ func (s *Store) SetFingerprint(id int64, fp *string) error {
 	return affected(s.DB.Exec("UPDATE servers SET host_fingerprint=?,updated_at=? WHERE id=?", fp, now(), id))
 }
 
+// PinInitialFingerprint refuses to overwrite an existing pin or to pin a
+// different server configuration if the inventory changed during the probe.
+func (s *Store) PinInitialFingerprint(id int64, name, host string, port, revision int64, fp string) (bool, error) {
+	res, err := s.DB.Exec(`UPDATE servers SET host_fingerprint=?,updated_at=MAX(updated_at+1,?)
+		WHERE id=? AND name=? AND host=? AND port=? AND updated_at=? AND enabled=1
+		AND COALESCE(host_fingerprint,'')=''`, fp, now(), id, name, host, port, revision)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 func (s *Store) DeleteServer(id int64) error {
 	return affected(s.DB.Exec("DELETE FROM servers WHERE id=?", id))
 }

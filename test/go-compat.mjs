@@ -191,6 +191,8 @@ try {
     await api('POST', 'auth/login', { username: admin, password: initialPassword }, 401);
     await api('POST', 'auth/login', { username: admin, password: nodePassword });
     const goCatalog = legacyCatalog.map(group => ({ ...group, tools: group.tools.map(goToolName) }));
+    goCatalog.find(group => group.key === 'manage_servers').tools.push('test_server');
+    goCatalog.push({"key":"trust_server_fingerprint","label":"确认首次 SSH 主机指纹","group":"管理","tools":["trust_server_fingerprint"],"explicit":true});
     const goTools = legacyTools.map(goToolName).sort();
     assert.deepEqual(await api('GET', 'tools'), goCatalog, 'panel catalog preserves legacy permission keys with prefixed MCP names');
     assert.deepEqual((await api('GET', 'policy')).defaults, legacyDefaults, 'default policy matches original Node backend');

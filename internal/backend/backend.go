@@ -92,6 +92,16 @@ func grants(t record, name string) bool {
 	}
 	return false
 }
+// Explicit tools are hidden from discovery unless the token grants their scope.
+func explicitTool(name string) bool {
+	for _, g := range groups {
+		if g.Explicit && slices.Contains(g.Tools, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func option(name string, d int) int {
 	if n, err := strconv.Atoi(os.Getenv(name)); err == nil && n > 0 && n <= 2147483647 {
 		return n
@@ -227,7 +237,7 @@ func (b *Backend) endpoint(t record, sig string) *endpoint {
 	s := mcp.NewServer(&mcp.Implementation{Name: "mcp-for-shell", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: "使用 list_servers 查看令牌可访问的受管主机。", SupportedProtocolVersions: []string{"2025-11-25", "2025-06-18", "2025-03-26"}})
 	for _, d := range definitions {
 		name := d.tool.Name
-		if (name == "add_server" || name == "update_server" || name == "delete_server") && !grants(t, name) {
+		if explicitTool(name) && !grants(t, name) {
 			continue
 		}
 		s.AddTool(d.tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -292,6 +302,8 @@ func (b *Backend) call(ctx context.Context, t record, tool string, a record) (st
 		return jsonText(list), err
 	case "add_server", "update_server", "delete_server":
 		return b.manage(t, tool, a)
+	case "test_server", "trust_server_fingerprint":
+		return b.fingerprintTool(ctx, t, tool, a)
 	case "get_task_output", "kill_task", "list_tasks":
 		return b.taskTool(ctx, t, tool, a)
 	case "exec_batch":

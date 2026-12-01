@@ -567,7 +567,7 @@
   {
     "name": "add_server",
     "title": "添加服务器",
-    "description": "在管理面板中注册一台新服务器，可指定已有的所属环境及标签。凭据（密码、私钥、sudo 密码）服务端接收后立刻加密存储，不会出现在任何工具返回值里。添加后需在面板确认主机指纹才能执行命令。",
+    "description": "在管理面板中注册一台新服务器，可指定已有的所属环境及标签。凭据（密码、私钥、sudo 密码）服务端接收后立刻加密存储，不会出现在任何工具返回值里。添加后可使用 test_server 获取主机指纹；由用户通过独立可信来源核对后，使用 trust_server_fingerprint（需单独授权）或在面板确认，最后再次测试连接。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -739,6 +739,67 @@
     },
     "annotations": {
       "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "test_server",
+    "title": "测试 SSH 连接及指纹",
+    "description": "对指定服务器进行 SSH 连接测试。未信任时只探测 SHA256 主机指纹，不发送 SSH 密码或私钥认证；已信任时校验指纹并测试 SSH 登录。返回 fingerprint、trusted、matches、ok 和 status；不修改信任状态。发现指纹不一致时停止，须由管理员核查。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "已登记的服务器名称"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "trust_server_fingerprint",
+    "title": "确认首次 SSH 主机指纹",
+    "description": "仅用于首次固定可信 SSH 主机指纹。必须先由用户明确确认已通过可信独立渠道核对的完整 SHA256 指纹；不能仅因 test_server 返回该指纹就自动调用本工具。服务端重新探测并与传入指纹比较，一致且尚未设置可信指纹才写入。已有可信指纹不得覆盖；变更须在管理面板核实处理。此工具需要单独授权；完成后调用 test_server 验证登录。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "已登记的服务器名称"
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^SHA256:[A-Za-z0-9+/]{43}$",
+          "description": "用户通过独立可信渠道核对并明确确认的完整 SHA256 主机指纹，不得自动使用未经核对的探测值"
+        }
+      },
+      "required": [
+        "name",
+        "fingerprint"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": true,
+      "idempotentHint": false
     },
     "execution": {
       "taskSupport": "forbidden"
