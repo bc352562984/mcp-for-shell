@@ -76,6 +76,8 @@ func New(opts Options) http.Handler {
 	protected.HandleFunc("PUT /api/policy", p.policy)
 	protected.HandleFunc("GET /api/audit", p.audit)
 	protected.HandleFunc("GET /api/audit/export.csv", p.audit)
+	protected.HandleFunc("DELETE /api/audit/{id}", p.deleteAudit)
+	protected.HandleFunc("POST /api/audit/delete", p.deleteAudit)
 	protected.HandleFunc("GET /api/stats", p.stats)
 	for _, route := range []string{
 		"POST /api/servers/{id}/test", "GET /api/tasks", "GET /api/tasks/{id}", "POST /api/tasks/{id}/kill",

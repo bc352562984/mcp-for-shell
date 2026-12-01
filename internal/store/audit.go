@@ -1,12 +1,18 @@
 package store
 
 import (
+	"errors"
 	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 )
+
+const MaxAuditDeleteIDs = 1000
+
+var ErrInvalidAuditIDs = errors.New("audit deletion requires 1 to 1000 positive IDs")
+var ErrAuditRunning = errors.New("running audit records cannot be deleted")
 
 func (s *Store) StartAudit(event map[string]any) (int64, error) {
 	res, err := s.DB.Exec("INSERT INTO audit_logs(ts,source,token_id,token_name,server_id,server_name,kind,action,command,path,status,batch_id,task_id) VALUES(?,?,?,?,?,?,?,?,?,?,'running',?,?)",
@@ -30,6 +36,51 @@ func (s *Store) MarkInterrupted() error {
 func (s *Store) Prune(days int) error {
 	_, err := s.DB.Exec("DELETE FROM audit_logs WHERE ts<?", now()-int64(days)*86400000)
 	return err
+}
+
+// DeleteAudits removes only the specified records. The active-record check and
+// deletion share a transaction so a rejected batch cannot be partly deleted.
+// Missing IDs are ignored; duplicate IDs count as one record.
+func (s *Store) DeleteAudits(ids []int64) (int64, error) {
+	if len(ids) == 0 || len(ids) > MaxAuditDeleteIDs {
+		return 0, ErrInvalidAuditIDs
+	}
+	seen := make(map[int64]bool, len(ids))
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			return 0, ErrInvalidAuditIDs
+		}
+		if !seen[id] {
+			seen[id] = true
+			args = append(args, id)
+		}
+	}
+	where := "id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(args)), ",") + ")"
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var running bool
+	if err = tx.QueryRow("SELECT EXISTS (SELECT 1 FROM audit_logs WHERE "+where+" AND status IN ('running','waiting_sudo'))", args...).Scan(&running); err != nil {
+		return 0, err
+	}
+	if running {
+		return 0, ErrAuditRunning
+	}
+	res, err := tx.Exec("DELETE FROM audit_logs WHERE "+where, args...)
+	if err != nil {
+		return 0, err
+	}
+	deleted, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return deleted, nil
 }
 
 func (s *Store) Audit(params url.Values) (map[string]any, error) {

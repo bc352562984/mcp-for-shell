@@ -1,13 +1,51 @@
 package panel
 
 import (
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"mcp-for-shell/internal/store"
 )
+
+func (p *panel) deleteAudit(w http.ResponseWriter, r *http.Request) {
+	var ids []int64
+	single := r.PathValue("id") != ""
+	if single {
+		id, ok := idParam(w, r)
+		if !ok {
+			return
+		}
+		ids = []int64{id}
+	} else {
+		body, ok := object(w, r)
+		if !ok {
+			return
+		}
+		if err := json.Unmarshal(body["ids"], &ids); err != nil {
+			fail(w, http.StatusBadRequest, "ids 必须为正整数数组")
+			return
+		}
+	}
+	deleted, err := p.Store.DeleteAudits(ids)
+	switch {
+	case errors.Is(err, store.ErrInvalidAuditIDs):
+		fail(w, http.StatusBadRequest, fmt.Sprintf("ids 必须包含 1 至 %d 个正整数", store.MaxAuditDeleteIDs))
+		return
+	case errors.Is(err, store.ErrAuditRunning):
+		fail(w, http.StatusConflict, "包含正在执行或等待 sudo 的记录，未删除任何记录，请在执行结束后重试")
+		return
+	case err == nil && single && deleted == 0:
+		err = sql.ErrNoRows
+	}
+	result(w, map[string]int64{"deleted": deleted}, err)
+}
 
 func (p *panel) audit(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
