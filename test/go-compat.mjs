@@ -119,6 +119,9 @@ async function toolNames(client) {
   return (await client.listTools({}, { timeout: 5000 })).tools.map(tool => tool.name).sort();
 }
 
+// MCP names changed to avoid host-tool collisions; persisted permission keys stay compatible.
+const goToolName = name => ['read_file', 'write_file', 'edit_file'].includes(name) ? 'ssh_' + name : name;
+
 async function sessionStatus(url, token, sessionId) {
   const res = await fetch(url + '/mcp', {
     method: 'POST',
@@ -187,7 +190,9 @@ try {
     const api = adminApi(url);
     await api('POST', 'auth/login', { username: admin, password: initialPassword }, 401);
     await api('POST', 'auth/login', { username: admin, password: nodePassword });
-    assert.deepEqual(await api('GET', 'tools'), legacyCatalog, 'panel tool catalog matches original Node backend');
+    const goCatalog = legacyCatalog.map(group => ({ ...group, tools: group.tools.map(goToolName) }));
+    const goTools = legacyTools.map(goToolName).sort();
+    assert.deepEqual(await api('GET', 'tools'), goCatalog, 'panel catalog preserves legacy permission keys with prefixed MCP names');
     assert.deepEqual((await api('GET', 'policy')).defaults, legacyDefaults, 'default policy matches original Node backend');
     const servers = await api('GET', 'servers');
     const server = servers.find(item => item.id === serverId);
@@ -198,7 +203,7 @@ try {
 
     issued = await api('POST', 'tokens', { name: 'go-created', toolScope: [], serverScope: [input.name] });
     await withClient(url, legacy.token, async (client, sessionId) => {
-      assert.deepEqual(await toolNames(client), legacyTools);
+      assert.deepEqual(await toolNames(client), goTools);
       const result = await client.callTool({ name: 'list_servers', arguments: {} });
       assert.ok(!result.isError);
       assert.deepEqual(JSON.parse(result.content[0].text).map(item => item.name), [input.name]);
@@ -209,7 +214,7 @@ try {
       assert.equal(await sessionStatus(url, legacy.token, sessionId), 404, 'scope update expires existing sessions');
     });
     await withClient(url, legacy.token, async (client, sessionId) => {
-      assert.deepEqual(await toolNames(client), legacyTools);
+      assert.deepEqual(await toolNames(client), goTools);
       const allowed = await client.callTool({ name: 'list_tasks', arguments: {} });
       assert.ok(!allowed.isError, 'new session sees the new tool scope');
       await api('POST', 'tokens/' + legacy.record.id + '/revoke');

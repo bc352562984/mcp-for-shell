@@ -202,7 +202,7 @@ func (b *Backend) fileTool(ctx context.Context, t, s record, tool string, a reco
 	if e != nil {
 		return "", e
 	}
-	read := tool == "read_file" || tool == "list_dir" || tool == "stat_path"
+	read := tool == "ssh_read_file" || tool == "list_dir" || tool == "stat_path"
 	elevated := flag(a, "use_sudo")
 	id, e := b.audit(t, s, "file", tool, record{"path": name})
 	if e != nil {
@@ -277,9 +277,9 @@ func (b *Backend) fileTool(ctx context.Context, t, s record, tool string, a reco
 			row["atime"] = int64(st.Atime) * 1000
 		}
 		return jsonText(row), nil
-	case "read_file":
+	case "ssh_read_file":
 		return readLines(c, name, integer(a, "offset", 1), integer(a, "limit", 0), option("FILE_MAX_READ_BYTES", 2097152))
-	case "write_file", "edit_file":
+	case "ssh_write_file", "ssh_edit_file":
 		val := str(a, "content")
 		if len(val) > limit {
 			return "", errors.New("内容超过写入上限")
@@ -296,7 +296,7 @@ func (b *Backend) fileTool(ctx context.Context, t, s record, tool string, a reco
 			}
 			mode = st.Mode()
 		}
-		if tool == "edit_file" {
+		if tool == "ssh_edit_file" {
 			d, _, e := readData(c, name, limit)
 			if e != nil {
 				return "", e

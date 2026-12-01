@@ -72,7 +72,7 @@
     "label": "读取文件",
     "group": "文件",
     "tools": [
-      "read_file"
+      "ssh_read_file"
     ],
     "readOnly": true
   },
@@ -81,7 +81,7 @@
     "label": "写入文件",
     "group": "文件",
     "tools": [
-      "write_file"
+      "ssh_write_file"
     ]
   },
   {
@@ -89,7 +89,7 @@
     "label": "编辑文件",
     "group": "文件",
     "tools": [
-      "edit_file"
+      "ssh_edit_file"
     ]
   },
   {

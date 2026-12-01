@@ -4,7 +4,7 @@
 
 ## 功能
 
-- **MCP 工具**：`list_servers`、`exec_command`、`exec_batch`、`start_task` / `get_task_output` / `list_tasks` / `kill_task`、`list_dir`、`stat_path`、`read_file`、`write_file`、`edit_file`、`make_dir`、`remove_path`、`move_path`
+- **MCP 工具**：`list_servers`、`exec_command`、`exec_batch`、`start_task` / `get_task_output` / `list_tasks` / `kill_task`、`list_dir`、`stat_path`、`ssh_read_file`、`ssh_write_file`、`ssh_edit_file`、`make_dir`、`remove_path`、`move_path`
 - **sudo 交互**：命令里的 `sudo` 会被自动接管。优先使用面板中保存的 sudo 密码；没有保存或密码错误时，在面板中实时输入（客户端支持 URL elicitation 时会直接弹出链接）。密码不经过 AI。兼容 sudo 和 sudo-rs。
 - **文件读写**：基于 SFTP；覆盖写入使用临时文件加 rename，保留原权限，可选 `.bak` 备份；`use_sudo` 可读写 root 文件。
 - **后台任务和批量执行**：长命令放到后台，增量读取输出；按名称或标签批量执行，可设并发数和失败即停。
@@ -61,6 +61,8 @@ npm run test:go-compat
 ```
 
 ## 接入 MCP 客户端
+
+文件读写工具使用 `ssh_` 前缀，避免与客户端内置的同名文件工具冲突：`read_file` → `ssh_read_file`、`write_file` → `ssh_write_file`、`edit_file` → `ssh_edit_file`。参数和文件操作行为不变。升级并重启服务后，在客户端刷新工具列表或重新连接 MCP，并更新手写调用和提示词中的旧名称；旧名称不再注册。API 令牌的权限标识仍使用原来的 `read_file`、`write_file`、`edit_file`，已有授权无需修改。
 
 先在面板的“API 令牌”页面创建令牌。接入时需要两项信息：
 

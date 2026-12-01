@@ -65,6 +65,10 @@ const verified = await api('POST', `/api/servers/${srv.id}/test`);
 check('trusted SSH authentication succeeds', verified.ok && verified.matches, verified);
 const tools = await client.listTools();
 check('tools listed', tools.tools.length >= 14, tools.tools.map((t) => t.name));
+const listedNames = tools.tools.map((t) => t.name);
+for (const oldName of ['read_file', 'write_file', 'edit_file']) {
+  check(`${oldName} exposed only with ssh_ prefix`, listedNames.includes(`ssh_${oldName}`) && !listedNames.includes(oldName), listedNames);
+}
 
 r = await call('list_servers', {});
 check('list_servers shows server', textOf(r).includes('smoke-local'));
@@ -107,7 +111,7 @@ try {
   });
   r = await call('exec_command', { server: 'smoke-local', command: `echo ${marker}` });
   check('blacklist blocks a marked echo', r.isError && textOf(r).includes('拦截'), textOf(r));
-  r = await call('read_file', { server: 'smoke-local', path: blockedFile });
+  r = await call('ssh_read_file', { server: 'smoke-local', path: blockedFile });
   check('blocked path', r.isError && textOf(r).includes('禁止'), textOf(r));
 } finally {
   await api('PUT', '/api/policy', policy);
@@ -165,22 +169,33 @@ check('single-host background task inherits default sudo', textOf(r).includes('s
 await api('PUT', `/api/servers/${srv.id}`, { ...full, defaultSudo: false });
 const dir = `/tmp/smoke-${Date.now()}`;
 r = await call('make_dir', { server: 'smoke-local', path: dir });
-r = await call('write_file', { server: 'smoke-local', path: `${dir}/a.txt`, content: 'line1\nline2\nline3\n' });
-check('write_file', !r.isError, textOf(r));
-r = await call('read_file', { server: 'smoke-local', path: `${dir}/a.txt`, offset: 2, limit: 1 });
-check('read_file line range', textOf(r).endsWith('line2'), textOf(r));
-r = await call('edit_file', { server: 'smoke-local', path: `${dir}/a.txt`, old_text: 'line2', new_text: 'LINE-TWO', backup: true });
-check('edit_file', !r.isError, textOf(r));
-r = await call('read_file', { server: 'smoke-local', path: `${dir}/a.txt` });
+r = await call('ssh_write_file', { server: 'smoke-local', path: `${dir}/a.txt`, content: 'line1\nline2\nline3\n' });
+check('ssh_write_file', !r.isError, textOf(r));
+r = await call('ssh_read_file', { server: 'smoke-local', path: `${dir}/a.txt`, offset: 2, limit: 1 });
+check('ssh_read_file line range', textOf(r).endsWith('line2'), textOf(r));
+r = await call('ssh_edit_file', { server: 'smoke-local', path: `${dir}/a.txt`, old_text: 'line2', new_text: 'LINE-TWO', backup: true });
+check('ssh_edit_file', !r.isError, textOf(r));
+r = await call('ssh_read_file', { server: 'smoke-local', path: `${dir}/a.txt` });
 check('edit applied', textOf(r).includes('LINE-TWO'), textOf(r));
+await api('PUT', `/api/servers/${srv.id}`, { ...full, readonly: true });
+try {
+  r = await call('ssh_read_file', { server: 'smoke-local', path: `${dir}/a.txt` });
+  check('prefixed read works on readonly server', !r.isError && textOf(r).includes('LINE-TWO'), textOf(r));
+  r = await call('ssh_write_file', { server: 'smoke-local', path: `${dir}/a.txt`, content: 'blocked' });
+  check('prefixed write blocked on readonly server', r.isError && textOf(r).includes('只读'), textOf(r));
+  r = await call('ssh_edit_file', { server: 'smoke-local', path: `${dir}/a.txt`, old_text: 'LINE-TWO', new_text: 'blocked' });
+  check('prefixed edit blocked on readonly server', r.isError && textOf(r).includes('只读'), textOf(r));
+} finally {
+  await api('PUT', `/api/servers/${srv.id}`, { ...full, readonly: false });
+}
 r = await call('list_dir', { server: 'smoke-local', path: dir });
 check('list_dir shows backup', textOf(r).includes('a.txt.bak'), textOf(r));
-r = await call('write_file', { server: 'smoke-local', path: `${dir}/a.txt`, content: 'x', mode: 'create' });
+r = await call('ssh_write_file', { server: 'smoke-local', path: `${dir}/a.txt`, content: 'x', mode: 'create' });
 check('create refuses existing', r.isError, textOf(r));
 const rootFile = `${dir}/sudo-fixture.conf`;
-r = await call('write_file', { server: 'smoke-local', path: rootFile, content: 'k=v\n', use_sudo: true });
+r = await call('ssh_write_file', { server: 'smoke-local', path: rootFile, content: 'k=v\n', use_sudo: true });
 check('sudo write to temporary fixture', !r.isError, textOf(r));
-r = await call('read_file', { server: 'smoke-local', path: rootFile, use_sudo: true });
+r = await call('ssh_read_file', { server: 'smoke-local', path: rootFile, use_sudo: true });
 check('sudo read', textOf(r).includes('k=v'), textOf(r));
 r = await call('remove_path', { server: 'smoke-local', path: rootFile, use_sudo: true });
 check('sudo remove', !r.isError, textOf(r));
@@ -247,7 +262,7 @@ const limited = await api('POST', '/api/tokens', { name: 'smoke-limited', toolSc
 const c3 = await connectWith(limited.token);
 r = await c3.callTool({ name: 'exec_command', arguments: { server: 'smoke-local', command: 'echo allowed' } });
 check('allowed tool works', textOf(r).includes('allowed'), textOf(r));
-r = await c3.callTool({ name: 'read_file', arguments: { server: 'smoke-local', path: '/etc/hostname' } });
+r = await c3.callTool({ name: 'ssh_read_file', arguments: { server: 'smoke-local', path: '/etc/hostname' } });
 check('disallowed tool rejected', r.isError && textOf(r).includes('无权使用工具'), textOf(r));
 r = await c3.callTool({ name: 'list_servers', arguments: {} });
 check('list_servers always available', !r.isError && textOf(r).includes('smoke-local'), textOf(r));
