@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"mcp-for-shell/internal/store"
 )
 
 var serverName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -45,6 +47,9 @@ func serverInput(raw map[string]json.RawMessage) (map[string]any, error) {
 	}
 	out["authType"] = authType
 	if v, present := raw["environmentId"]; present {
+		if _, named := raw["environment"]; named {
+			return nil, errors.New("environment 与 environmentId 不能同时指定")
+		}
 		id, err := environmentID(v)
 		if err != nil {
 			return nil, err
@@ -52,6 +57,26 @@ func serverInput(raw map[string]json.RawMessage) (map[string]any, error) {
 		out["environmentId"] = nil
 		if id != nil {
 			out["environmentId"] = *id
+		}
+	}
+	if v, present := raw["environment"]; present {
+		if string(v) == "null" {
+			out["environment"] = nil
+		} else {
+			name, valid := asString(v)
+			if !valid {
+				return nil, errors.New("environment 必须是环境名称或 null")
+			}
+			name = strings.TrimSpace(name)
+			if name == "未分组" {
+				out["environment"] = nil
+			} else {
+				name, err := store.NormalizeEnvironmentName(name)
+				if err != nil {
+					return nil, err
+				}
+				out["environment"] = name
+			}
 		}
 	}
 	if v, present := raw["port"]; present {
@@ -120,9 +145,14 @@ func serverInput(raw map[string]json.RawMessage) (map[string]any, error) {
 	return out, nil
 }
 
-func (p *panel) servers(w http.ResponseWriter, _ *http.Request) {
-	entries, err := p.Store.ListServers()
-	result(w, entries, err)
+func (p *panel) servers(w http.ResponseWriter, r *http.Request) {
+	query, err := p.serverQuery(r, true)
+	if err != nil {
+		inventoryFailure(w, err)
+		return
+	}
+	entries, err := p.Store.QueryServers(query)
+	inventoryResult(w, entries, err)
 }
 
 func (p *panel) saveServer(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +230,17 @@ func (p *panel) trust(w http.ResponseWriter, r *http.Request) {
 	result(w, server, err)
 }
 
-func (p *panel) tokens(w http.ResponseWriter, _ *http.Request) {
+func (p *panel) tokens(w http.ResponseWriter, r *http.Request) {
+	summary, err := queryBool(r, "summary")
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	if summary {
+		entries, err := p.Store.TokenSummaries()
+		result(w, entries, err)
+		return
+	}
 	entries, err := p.Store.ListTokens()
 	result(w, entries, err)
 }
@@ -226,9 +266,6 @@ func tokenScopes(raw map[string]json.RawMessage) (map[string]any, error) {
 					return nil, fmt.Errorf("未知的工具 %s", k)
 				}
 			}
-		} else if len(items) == 0 {
-			result[key] = nil
-			continue
 		}
 		result[key] = items
 	}

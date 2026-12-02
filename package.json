@@ -1,7 +1,7 @@
 {
   "name": "mcp-for-shell",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Networked MCP server for running shell commands over SSH, with a web management panel",
   "workspaces": [
     "web"

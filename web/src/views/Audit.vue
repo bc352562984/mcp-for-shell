@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { NButton, NDataTable, NDatePicker, NInput, NSelect, NSpace, NTag, NText, NTooltip, useDialog, useMessage, type DataTableColumns, type DataTableRowKey, type DialogReactive } from 'naive-ui';
-import { api, ApiError, fmtDuration, fmtTime, statusLabel, statusType, type Server } from '../api';
+import { api, ApiError, fmtDuration, fmtTime, statusLabel, statusType } from '../api';
+import EnvironmentSelect from '../components/EnvironmentSelect.vue';
+import ServerSelect from '../components/ServerSelect.vue';
 
 interface Row {
   id: number;
@@ -23,7 +25,7 @@ interface Row {
   used_sudo: number;
 }
 
-const servers = ref<Server[]>([]);
+const serverEnvironment = ref<number | null>(null);
 const rows = ref<Row[]>([]);
 const total = ref(0);
 const loading = ref(false);
@@ -91,14 +93,7 @@ function search() {
   void load();
 }
 
-onMounted(async () => {
-  void load();
-  try {
-    servers.value = await api<Server[]>('GET', '/api/servers');
-  } catch (err) {
-    message.error(`加载服务器列表失败：${(err as Error).message}`);
-  }
-});
+onMounted(load);
 
 onBeforeUnmount(() => {
   disposed = true;
@@ -178,7 +173,6 @@ function changePageSize(size: number) {
   search();
 }
 
-const serverOptions = computed(() => servers.value.map((s) => ({ label: s.name, value: s.id })));
 const statusOptions = Object.entries(statusLabel)
   .filter(([k]) => k !== 'waiting_sudo')
   .map(([value, label]) => ({ label, value }));
@@ -243,7 +237,8 @@ function exportCsv() {
 <template>
   <NSpace vertical :size="12">
     <NSpace>
-      <NSelect v-model:value="filters.serverId" :disabled="busy" :options="serverOptions" placeholder="服务器" clearable style="width: 160px" />
+      <EnvironmentSelect v-model:value="serverEnvironment" :disabled="busy" placeholder="按环境查找服务器" style="width: 190px" />
+      <ServerSelect v-model:value="filters.serverId" :environment-id="serverEnvironment" :disabled="busy" style="width: 210px" />
       <NSelect v-model:value="filters.kind" :disabled="busy" :options="kindOptions" placeholder="类型" clearable style="width: 120px" />
       <NSelect v-model:value="filters.status" :disabled="busy" :options="statusOptions" placeholder="状态" clearable style="width: 120px" />
       <NDatePicker v-model:value="filters.range" :disabled="busy" type="daterange" clearable />

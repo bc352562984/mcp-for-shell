@@ -213,7 +213,7 @@ func TestMCPInvalidEnvironmentDoesNotPartiallyWrite(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		value any
-	}{{"empty", ""}, {"whitespace", " \t\n"}, {"unknown", "Missing"}, {"wrong-type", 42}} {
+	}{{"empty", ""}, {"whitespace", " \t\n"}, {"multiline", "Test\nEnvironment"}, {"too-long", strings.Repeat("环", 65)}, {"wrong-type", 42}} {
 		t.Run(tc.name, func(t *testing.T) {
 			add := serverEnvironmentInput("invalid-" + tc.name)
 			add["environment"] = tc.value

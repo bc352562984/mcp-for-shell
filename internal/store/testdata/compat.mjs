@@ -40,4 +40,22 @@ if (mode === 'seed') {
   assert.equal(checkAdmin('fixture-admin', 'updated fixture password'), true);
   assert.deepEqual(getSetting('fixture-setting', null), { value: 42 });
   assert.equal(auditRepo.query({status:'interrupted'}).total, 1);
+} else if (mode === 'read-restored') {
+  const restored = serversRepo.getByName('legacy-fixture');
+  assert.equal(restored.secret, 'fixture-key-海');
+  assert.equal(restored.passphrase, 'fixture-passphrase');
+  assert.equal(restored.sudoPassword, 'fixture-sudo');
+  assert.equal(restored.host, 'example.invalid');
+  assert.equal(restored.hostFingerprint, 'SHA256:fixture');
+  const token = tokensRepo.verify(process.argv[3]);
+  assert.equal(token.name, 'fixture');
+  assert.deepEqual(token.toolScope, []);
+  assert.deepEqual(token.serverScope, ['legacy-fixture']);
+  assert.equal(checkAdmin('fixture-admin', 'initial fixture password'), true);
+  assert.equal(checkAdmin('fixture-admin', 'updated fixture password'), false);
+  assert.equal(getSetting('fixture-setting', null), null);
+  assert.equal(auditRepo.query({status:'ok'}).total, 1);
+  assert.equal(auditRepo.query({status:'interrupted'}).total, 0);
+} else {
+  throw new Error('Unknown compatibility fixture mode: ' + mode);
 }

@@ -34,9 +34,20 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
   return data as T;
 }
 
+export interface Paginated<T> {
+  rows: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
 export interface ServerEnvironment {
   id: number;
   name: string;
+  description: string;
+  serverCount: number;
+  enabledCount: number;
+  pendingFingerprintCount: number;
 }
 
 export interface Server {
@@ -68,6 +79,8 @@ export interface Token {
   name: string;
   prefix: string;
   serverScope: string[] | null;
+  serverScopeCount?: number | null;
+  allServers?: boolean;
   /** null = all tools except explicit ones (manage_servers) */
   toolScope: string[] | null;
   revoked: boolean;

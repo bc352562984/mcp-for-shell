@@ -126,6 +126,9 @@ func migrate(db *sql.DB) error {
 		INSERT INTO environments(name) VALUES ('生产环境'), ('测试环境');
 		ALTER TABLE servers ADD COLUMN environment_id INTEGER REFERENCES environments(id) ON DELETE SET NULL;
 		CREATE INDEX servers_by_environment ON servers(environment_id);`,
+		`ALTER TABLE environments ADD COLUMN description TEXT NOT NULL DEFAULT '';
+		CREATE INDEX servers_by_environment_enabled_name ON servers(environment_id,enabled,name);
+		CREATE INDEX servers_by_environment_name ON servers(environment_id,name);`,
 	}
 	if version < 0 || version > len(migrations) {
 		return fmt.Errorf("unsupported database schema version %d", version)

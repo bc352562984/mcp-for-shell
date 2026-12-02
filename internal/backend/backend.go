@@ -17,8 +17,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"mcp-for-shell/internal/store"
 	"mcp-for-shell/internal/contracts"
+	"mcp-for-shell/internal/store"
 )
 
 type record = map[string]any
@@ -82,7 +82,7 @@ func inScope(t record, name string) bool {
 	return t["serverScope"] == nil || slices.Contains(stringsOf(t, "serverScope"), name)
 }
 func grants(t record, name string) bool {
-	if name == "list_servers" {
+	if name == "list_servers" || name == "list_environments" || name == "get_server" {
 		return true
 	}
 	for _, g := range groups {
@@ -92,6 +92,7 @@ func grants(t record, name string) bool {
 	}
 	return false
 }
+
 // Explicit tools are hidden from discovery unless the token grants their scope.
 func explicitTool(name string) bool {
 	for _, g := range groups {
@@ -234,7 +235,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e.handler.ServeHTTP(w, r)
 }
 func (b *Backend) endpoint(t record, sig string) *endpoint {
-	s := mcp.NewServer(&mcp.Implementation{Name: "mcp-for-shell", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: "使用 list_servers 查看令牌可访问的受管主机。", SupportedProtocolVersions: []string{"2025-11-25", "2025-06-18", "2025-03-26"}})
+	s := mcp.NewServer(&mcp.Implementation{Name: "mcp-for-shell", Version: "0.2.0"}, &mcp.ServerOptions{Instructions: "先使用 list_environments 查看可访问的环境、用途和服务器数量，再使用 list_servers 指定一个环境并按名称、地址、说明或标签搜索，按需分页。不要为了发现目标自动遍历所有环境和全部分页。需要单机公开配置时使用 get_server；已知准确服务器名称时可以直接查询或操作。add_server 和 update_server 的 environment 指定不存在的合法名称时，会在同一事务内创建环境并保存服务器。", SupportedProtocolVersions: []string{"2025-11-25", "2025-06-18", "2025-03-26"}})
 	for _, d := range definitions {
 		name := d.tool.Name
 		if explicitTool(name) && !grants(t, name) {
@@ -251,6 +252,9 @@ func (b *Backend) endpoint(t record, sig string) *endpoint {
 			}
 			if err == nil {
 				err = d.schema.Validate(a)
+				if name == "list_servers" && a["environment"] == nil && a["environment_id"] == nil {
+					err = errors.New("请先调用 list_environments，再用 environment 或 environment_id 指定环境；未分组的 ID 为 0")
+				}
 			}
 			ctx = context.WithValue(ctx, noticeKey{}, notice{req.Session, req.Params.GetProgressToken()})
 			ctx, cancel := context.WithCancel(ctx)
@@ -282,24 +286,8 @@ func (b *Backend) endpoint(t record, sig string) *endpoint {
 }
 func (b *Backend) call(ctx context.Context, t record, tool string, a record) (string, error) {
 	switch tool {
-	case "list_servers":
-		rows, err := b.db.ListServers()
-		list := []record{}
-		environment := str(a, "environment")
-		for _, s := range rows {
-			if !flag(s, "enabled") || !inScope(t, str(s, "name")) || (str(a, "tag") != "" && !slices.Contains(stringsOf(s, "tags"), str(a, "tag"))) {
-				continue
-			}
-			groupName := str(s, "environment")
-			if groupName == "" {
-				groupName = "未分组"
-			}
-			if environment != "" && groupName != environment {
-				continue
-			}
-			list = append(list, record{"name": s["name"], "address": fmt.Sprintf("%s@%s:%d", s["username"], s["host"], s["port"]), "environment": s["environment"], "tags": s["tags"], "description": s["description"], "default_cwd": s["defaultCwd"], "readonly": s["readonly"], "default_sudo": s["defaultSudo"], "host_key_trusted": str(s, "hostFingerprint") != "", "sudo_password_saved": s["hasSudoPassword"]})
-		}
-		return jsonText(list), err
+	case "list_servers", "list_environments", "get_server":
+		return b.inventory(t, tool, a)
 	case "add_server", "update_server", "delete_server":
 		return b.manage(t, tool, a)
 	case "test_server", "trust_server_fingerprint":
@@ -349,18 +337,12 @@ func (b *Backend) manage(t record, tool string, a record) (string, error) {
 	}
 	var s record
 	var err error
-	var environmentID *int64
 	_, environmentSet := a["environment"]
 	if environmentSet && tool != "delete_server" {
-		environmentID, err = b.resolveEnvironment(a["environment"])
-		if err != nil {
-			return "", err
-		}
-		input["environmentId"] = nil
-		if environmentID != nil {
-			input["environmentId"] = *environmentID
-		}
+		// The store resolves/creates this name inside the server's transaction.
+		input["environment"] = a["environment"]
 	}
+	previousEnvironment := "未分组"
 	if tool == "add_server" {
 		for _, k := range []string{"name", "host", "port", "username", "auth_type", "secret", "passphrase", "sudo_password"} {
 			if v, ok := a[k]; ok {
@@ -373,17 +355,15 @@ func (b *Backend) manage(t record, tool string, a record) (string, error) {
 		}
 		s, err = b.db.CreateServer(input)
 	} else {
-		s, err = b.db.ServerByName(name)
+		s, err = b.db.PublicServerByName(name)
 		if err == nil {
+			if str(s, "environment") != "" {
+				previousEnvironment = str(s, "environment")
+			}
 			id := s["id"].(int64)
 			environmentOnly := tool == "update_server" && environmentSet && len(input) == 1
 			if tool == "delete_server" {
 				err = b.db.DeleteServer(id)
-			} else if environmentOnly {
-				err = b.db.MoveServer(id, environmentID)
-				if err == nil {
-					s, err = b.db.Server(id)
-				}
 			} else {
 				s, err = b.db.UpdateServer(id, input)
 			}
@@ -397,7 +377,15 @@ func (b *Backend) manage(t record, tool string, a record) (string, error) {
 	}
 	id, err := b.audit(t, s, "manage", tool, record{})
 	if err == nil {
-		err = b.db.FinishAudit(id, record{"status": "ok"})
+		finished := record{"status": "ok"}
+		if environmentSet && tool != "delete_server" {
+			target := str(s, "environment")
+			if target == "" {
+				target = "未分组"
+			}
+			finished["summary"] = fmt.Sprintf("所属环境：%s → %s；本次创建环境：%t", previousEnvironment, target, flag(s, "environment_created"))
+		}
+		err = b.db.FinishAudit(id, finished)
 	}
 	if tool == "delete_server" {
 		return "已删除 " + name, err
@@ -419,7 +407,7 @@ func (b *Backend) resolveEnvironment(value any) (*int64, error) {
 	}
 	id, err := b.db.EnvironmentID(name)
 	if errors.Is(err, store.ErrEnvironmentMissing) {
-		return nil, fmt.Errorf("环境 %q 不存在，请先在管理面板创建", name)
+		return nil, fmt.Errorf("环境 %q 不存在，请使用 list_environments 查询；添加或编辑服务器时可以自动创建环境", name)
 	}
 	if err != nil {
 		return nil, err

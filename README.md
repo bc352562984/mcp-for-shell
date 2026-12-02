@@ -4,12 +4,12 @@
 
 ## 功能
 
-- **MCP 工具**：`list_servers`、`exec_command`、`exec_batch`、`start_task` / `get_task_output` / `list_tasks` / `kill_task`、`list_dir`、`stat_path`、`ssh_read_file`、`ssh_write_file`、`ssh_edit_file`、`make_dir`、`remove_path`、`move_path`
+- **MCP 工具**：`list_environments`、`list_servers`、`get_server`、`exec_command`、`exec_batch`、`start_task` / `get_task_output` / `list_tasks` / `kill_task`、`list_dir`、`stat_path`、`ssh_read_file`、`ssh_write_file`、`ssh_edit_file`、`make_dir`、`remove_path`、`move_path`
 - **服务器管理 MCP 工具**：有“增删改服务器”权限时可使用 `add_server`、`update_server`、`delete_server`、`test_server`；另行启用“确认首次 SSH 主机指纹”权限后可调用 `trust_server_fingerprint`。
 - **sudo 交互**：命令里的 `sudo` 会被自动接管。优先使用面板中保存的 sudo 密码；没有保存或密码错误时，在面板中实时输入（客户端支持 URL elicitation 时会直接弹出链接）。密码不经过 AI。兼容 sudo 和 sudo-rs。
 - **文件读写**：基于 SFTP；覆盖写入使用临时文件加 rename，保留原权限，可选 `.bak` 备份；`use_sudo` 可读写 root 文件。
 - **后台任务和批量执行**：长命令放到后台，增量读取输出；按名称或标签批量执行，可设并发数和失败即停。
-- **面板**：服务器管理（加密存储凭据、测试连接、主机指纹确认）、API 令牌（按服务器限定访问范围）、执行记录（只存命令和输出摘要，可导出 CSV、单条删除或勾选批量删除）、统计图表、后台任务实时输出、sudo 待输入、命令黑名单和禁止路径。
+- **面板**：环境目录（说明、服务器数量、排序），环境内服务器管理（加密存储凭据、测试连接、主机指纹确认）、API 令牌（按服务器限定访问范围）、执行记录（只存命令和输出摘要，可导出 CSV、单条删除或勾选批量删除）、统计图表、后台任务实时输出、sudo 待输入、命令黑名单和禁止路径。
 
 ## 安全模型
 
@@ -19,28 +19,95 @@
 - 命令黑名单只用来挡住明显的误操作，不能替代最小权限账号。生产环境建议为 AI 使用专门的低权限用户。
 - 默认使用 HTTP，适用于受信任的内网或 VPN。启用 HTTPS 可设置 `TLS_ENABLED=true` 和 `TLS_CERT` / `TLS_KEY`，也可交给反向代理终止 TLS，并设置 `TRUST_PROXY=true` 和 `PUBLIC_URL=https://...`。
 
-## 服务器环境与筛选
+## 环境与服务器分层管理
 
-在服务器页点击“管理环境”可新建、重命名和删除环境。初始提供“生产环境”和“测试环境”，原有服务器位于“未分组”。在服务器表单的“所属环境”中分配或移动机器，删除环境后组内机器回到“未分组”。
+面板先进入“环境管理”，只展示环境说明、服务器总数、已启用数和待确认指纹数。进入某个环境后才查询其中一页服务器，默认每页 20 台，最多 100 台。可搜索名称、SSH 地址、用户名、标签或说明，再叠加标签、状态和访问方式筛选；筛选、计数和分页均由数据库完成。
 
-拖动环境标题左侧的手柄可调整顺序，也可以将焦点移到手柄后按上下方向键。“未分组”同样可以移动。顺序保存在服务端，打开列表时只展开第一个环境。每个环境独立分页，默认每页 20 台，可切换为 10、50 或 100 台。可搜索名称、SSH 地址、用户名、标签或说明，再叠加环境、标签、状态和访问方式筛选。MCP 的 `list_servers` 也支持按 `environment` 和 `tag` 取交集，结果遵循令牌的服务器授权范围。
+初始提供“生产环境”和“测试环境”，升级前没有分配环境的服务器位于“未分组”。环境支持新建、改名、编辑说明、删除和调整顺序；删除环境会把其中的服务器移到“未分组”，不会删除服务器。服务器表单可选择其他环境完成迁移。“未分组”使用虚拟 ID `0`，不能改名或删除。原 `/servers` 地址会跳转到环境目录。
 
-有“增删改服务器”权限的 MCP 令牌可在 `add_server` 中通过 `environment` 指定已有环境，例如：
+### Agent 的发现流程
+
+1. `list_environments`：查看环境名称、用途和当前令牌可访问且已启用的服务器数量，不返回机器明细。支持 `query`、`page`、`page_size`。
+2. `list_servers`：必须用 `environment_id` 或 `environment` 指定一个环境，再按关键词或标签查询。返回简短的 `name`、`description`、`tags`、`readonly`；长说明或过多标签截断时返回 `details_truncated: true`。
+3. `get_server`：按全局唯一的服务器 `name` 获取完整公开配置，包括 SSH 地址、环境、标签、说明、默认目录、只读与 sudo 设置。不会读取或解密凭据。
+
+已知准确服务器名称时，可以直接调用 `get_server` 或单机操作工具。Agent 应根据目标选择环境和搜索条件，按需翻页，避免自动扫描所有环境和所有分页。
+
+例如先调用 `list_environments`，参数 `{"page":1,"page_size":20}`，得到类似：
 
 ```json
 {
-  "name": "worker-01",
+  "items": [
+    {"id":1,"name":"生产环境","description":"线上 API 和任务服务","server_count":1200},
+    {"id":2,"name":"测试环境","description":"联调和回归验证","server_count":35}
+  ],
+  "total":2,
+  "page":1,
+  "page_size":20,
+  "has_more":false,
+  "next_page":null
+}
+```
+
+再调用 `list_servers`，参数 `{"environment_id":1,"query":"worker","tag":"docker","page":1,"page_size":20}`。返回同样的分页结构，额外包含 `environment_id`；`total` 是所有条件和服务器权限取交集后的数量。两个目录工具默认每页 20 条，上限 100 条。环境 ID 为 `0` 或名称为 `"未分组"` 时查询未分组服务器；同时提供 ID 和名称时，两者必须指向同一环境。查询不会隐式创建环境。
+
+受限令牌只看到含有可访问且已启用服务器的环境，其计数不包含未授权或停用服务器。允许全部服务器的令牌也能看到空环境，便于选择已有环境。三个目录工具始终可用，但始终遵守服务器范围；它们不授予命令执行或服务器管理权限。
+
+### 添加或编辑服务器时自动创建环境
+
+有“增删改服务器”权限的 MCP 令牌可直接指定目标环境名称。例如 `add_server`：
+
+```json
+{
+  "name": "test-worker-01",
   "host": "192.0.2.10",
   "username": "ops",
   "auth_type": "key",
-  "environment": "生产环境",
+  "environment": "验收环境",
   "tags": ["docker", "arm64"]
 }
 ```
 
-`update_server` 同样支持 `environment`，例如 `{"name":"worker-01","environment":"测试环境"}`。新增时省略环境会放入“未分组”，修改时省略则保留原环境；传 `null` 或 `"未分组"` 可移出环境。环境名称会去掉首尾空白，按数据库名称规则匹配；空白或不存在的名称会报错，不会自动创建环境或留下部分修改。仅调整所属环境不会中断现有 SSH 连接或后台任务。更新服务后，需在 MCP 客户端刷新工具列表或重新连接以获取新参数。
+如果“验收环境”不存在，服务端会自动创建并将该服务器放入其中，结果包含 `environment_created: true`；已有环境则复用并返回 `false`。环境和服务器在同一数据库事务中保存，重复服务器名、无效字段或保存失败不会留下新环境。
 
-创建或编辑 API 令牌时，选择“按环境选择”，点击环境名称即可分页浏览其中的服务器。勾选环境会选中该环境所有页的服务器，“本页”只选当前页。搜索时，环境复选框作用于该环境所有匹配项。翻页、切换环境或清除搜索都保留已选项。授权按服务器名称保存，之后加入该环境的机器需单独勾选。令牌列表中可点击已授权台数分页查看名单。
+`update_server` 也支持同样的行为，例如 `{"name":"test-worker-01","environment":"预发布环境"}`，无需新增环境编辑 MCP 工具。环境改名、说明和删除仍在管理面板操作。
+
+| `environment` 参数 | 添加服务器 | 编辑服务器 |
+| --- | --- | --- |
+| 省略 | 放入未分组 | 保留原环境 |
+| 已有环境名称 | 放入该环境 | 迁移到该环境 |
+| 不存在的合法名称 | 创建环境并加入 | 创建环境并迁移 |
+| `null` 或 `"未分组"` | 放入未分组 | 移入未分组 |
+| 空白、超过长度上限或含内部换行 | 拒绝 | 拒绝且不修改其他字段 |
+
+名称会去掉首尾空白，沿用数据库的名称匹配规则；不会模糊匹配或自动纠正拼写。仅修改所属环境不改变 SSH 连接版本，也不会中断已有连接或后台任务。服务器名称继续全局唯一，不因迁移而改变授权范围。新环境默认说明为空，可在面板补充用途。
+
+### API 令牌与执行记录筛选
+
+创建或编辑令牌时，通过远程搜索选择环境，再分页选择服务器；翻页、切换环境和清除搜索都保留已选项。“本页”只选当前页，“选择环境全部匹配服务器”是明确的批量选择操作，只获取名称快照。授权仍按服务器名称保存，之后新加入该环境的机器不会自动获得授权。已删除服务器的历史授权名称会保留，编辑时可以明确移除。
+
+`serverScope: null` 表示全部服务器；`serverScope: []` 表示没有服务器权限，不能把空选择转换成全部权限。令牌列表只载入授权数量，打开预览或编辑时才读取相应名单。执行记录中的服务器筛选也先选择环境，再远程搜索服务器。
+
+### 接口变化与批量执行
+
+本次目录接口属于不兼容变更，更新服务后请刷新 MCP 工具列表或重新连接，并更新自定义客户端：
+
+- `list_servers {}` 不再返回全部服务器；必须指定环境。返回值从数组改为包含 `items` 和分页信息的对象。
+- 新增 `list_environments`、`get_server`，已有服务器权限标识和静态授权名单保留。
+- `exec_batch` 仅按 `tag` 选择目标时必须指定环境，避免相同标签跨环境执行。显式 `servers` 名称列表可单独使用；名称、标签、环境同时提供时取交集，显式名称属于其他环境会拒绝整个调用。每批最多 100 台，超过上限会拒绝，不会静默只执行前 100 台。
+- 同步批量响应按每台预算控制总输出长度，截断时明确标记；需要增量日志的作业请使用 `background: true` 和 `get_task_output`。
+
+管理面板接口同样使用服务端分页，参数名采用 camelCase：
+
+| 管理员接口 | 用途 |
+| --- | --- |
+| `GET /api/environments?page=1&pageSize=20&query=生产&includeUngrouped=true` | 环境摘要与计数，返回 `{rows,total,page,pageSize}` |
+| `GET /api/environments/{id}` | 单个环境摘要，支持虚拟 ID `0` |
+| `GET /api/servers?environmentId=1&page=1&pageSize=20&query=worker` | 环境内分页服务器公开配置，可叠加 `tag`、`status`、`access` |
+| `GET /api/servers/{id}` | 单机公开配置，供编辑表单使用 |
+| `GET /api/servers?allEnvironments=true&query=worker` | 明确要求跨环境搜索，仍然分页；不支持省略范围直接拉取全量 |
+
+以上接口都需要面板管理员登录，不能用 MCP Bearer 令牌代替管理员会话。
 
 ## 通过 MCP 验证 SSH 主机指纹
 
@@ -81,9 +148,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o mcp-for-shell ./cmd/
 
 批量作业与单机执行使用相同的提权规则：root 账户直接执行，开启默认 sudo 的主机自动提权，只读主机禁止 sudo。并发数由 `EXEC_BATCH_DEFAULT_CONCURRENCY`（默认 5）和 `EXEC_BATCH_MAX_CONCURRENCY`（默认 20）控制，调用时传入的 `concurrency` 超过上限会按上限执行。提权先通过独立的 sudo 验证步骤，再执行命令或启动 SFTP 子系统。首次探测返回待核对的 SSH 主机指纹，信任后再次测试即可验证登录凭据。
 
-从旧版迁移前，等待作业结束，停止旧进程并备份整个 `DATA_DIR` 和原有 `MASTER_KEY`。Go 后端沿用已有的数据库、密钥和令牌。若需回滚，停止 Go 进程后，用原部署版本、原配置和数据目录启动旧服务。切换后重新登录面板并建立 MCP 会话。
+从旧版迁移前，等待作业结束，停止旧进程并备份整个 `DATA_DIR` 和原有 `MASTER_KEY`。后端自动将数据库升级到 schema v5，增加环境说明和目录查询索引，保留服务器、环境 ID、归属、密文、令牌及排序。部署回退时，停止新进程，恢复升级前的完整数据备份，并使用对应旧程序、配置和密钥；备份之后新增或修改的数据不在回退快照中。切换后重新登录面板并建立 MCP 会话。
 
-`go test ./...` 运行 Go 测试。运行 `sh test/go-smoke.sh` 可在独立 Docker 容器中验证真实 OpenSSH 操作。验证旧版数据库、进程锁以及 Node → Go → Node 回滚时，在开发机准备固定版本的旧后端（需要 Node 24+）：
+`go test ./...` 运行 Go 测试。运行 `sh test/go-smoke.sh` 可在独立 Docker 容器中验证真实 OpenSSH 操作。验证旧版数据库、进程锁、Node / Go 凭据兼容以及升级前备份恢复时，在开发机准备固定版本的旧后端（需要 Node 24+）：
 
 ```sh
 git worktree add --detach ../mcp-for-shell-legacy 48111f28fc9ccef3aed66adfff38be4c65e29c1e
@@ -217,7 +284,7 @@ ADMIN_PASSWORD=... SSH_HOST=127.0.0.1 SSH_PORT=2222 SSH_USER=devops SSH_PASS=...
 
 ### 每台服务器的默认 sudo
 
-在“服务器管理”中勾选“默认使用 sudo 执行命令”，该主机的 `exec_command`、`start_task` 和 `exec_batch` 就会自动用 sudo 调用外部命令。新建或升级后的主机默认关闭此选项。`list_servers` 的 `default_sudo` 字段显示当前设置。
+在“服务器管理”中勾选“默认使用 sudo 执行命令”，该主机的 `exec_command`、`start_task` 和 `exec_batch` 就会自动用 sudo 调用外部命令。新建或升级后的主机默认关闭此选项。`get_server` 的 `default_sudo` 字段显示当前设置。
 
 远端 sudoers 仍逐条核对实际程序及参数。例如 `id -u && whoami` 会分别以 sudo 调用两个程序，显式写出的 sudo 会保留。工作目录、变量展开和重定向由登录账号的 shell 处理。若需以提权身份写文件，可使用文件工具的 `use_sudo`。只读模式会关闭默认 sudo。批量作业中每台需要密码的主机会各自发起一次 sudo 密码请求。
 

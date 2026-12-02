@@ -73,7 +73,7 @@ if 'FIXTURE_KEY' in os.environ:
     key_fp=api('POST',key_route+'/test')['fingerprint']
     api('POST',key_route+'/trust',{'fingerprint':key_fp})
     check('encrypted SSH private key authentication',api('POST',key_route+'/test')['ok'])
-check('registered names and tags',len(json.loads(call('list_servers', tag='native-smoke')))==2)
+check('registered names and tags',len(json.loads(call('list_servers', environment_id=0, tag='native-smoke'))['items'])==2)
 check('remote architecture',os.environ.get('EXPECTED_ARCH','aarch64') in call('exec_command',command='uname -m',**target))
 check('exit code and separated stderr','exit_code: 3' in call('exec_command',ok=False,command='echo err >&2; exit 3',**target))
 directory=os.environ['FIXTURE_HOME']+'/mcp-'+secrets.token_hex(6)
@@ -97,15 +97,15 @@ with concurrent.futures.ThreadPoolExecutor() as executor:
     check('single-host sudo panel prompt',len(pending)==1)
     api('POST','sudo/'+pending[0]['id'],{'password':os.environ['SSH_PASS']})
     check('single-host sudo executes after password','--- stdout ---\n0' in future.result())
-servers=api('GET','servers')
+servers=api('GET','servers?environmentId=0&query=arm-a')['rows']
 first=next(s for s in servers if s['name']=='arm-a')
 api('PUT','servers/'+str(first['id']),dict(first,sudoPassword=os.environ['SSH_PASS']))
 call('ssh_write_file',path=directory+'/sudo-file',content='fixture',use_sudo=True,**target)
 check('privileged SFTP',call('ssh_read_file',path=directory+'/sudo-file',use_sudo=True,**target).endswith('fixture'))
 call('remove_path',path=directory+'/sudo-file',use_sudo=True,**target)
-check('two registered targets, foreground batch','成功 2/2' in call('exec_batch',tag='native-smoke',command='uname -m'))
+check('two registered targets, foreground batch','成功 2/2' in call('exec_batch',environment_id=0,tag='native-smoke',command='uname -m'))
 check('batch uses stored sudo password',call('exec_batch',servers=['arm-a'],command='sudo id -u').rstrip().endswith('\n0'))
-jobs=json.loads(call('exec_batch',tag='native-smoke',background=True,command='echo task-output'))['tasks']
+jobs=json.loads(call('exec_batch',environment_id=0,tag='native-smoke',background=True,command='echo task-output'))['tasks']
 for job in jobs:
     for _ in range(50):
         result=call('get_task_output',task_id=job['task_id'],wait_ms=300)

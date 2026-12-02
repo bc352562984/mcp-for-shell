@@ -164,13 +164,13 @@ func TestEnvironmentOrder(t *testing.T) {
 	for url, want := range map[string]string{
 		"/api/environments": "[1 3]", "/api/environments?includeUngrouped=true": "[0 1 3]",
 	} {
-		var envs []struct{ ID int64 }
+		var envs struct{ Rows []struct{ ID int64 } }
 		w := f.request("GET", url, "", 200)
 		if err := json.Unmarshal(w.Body.Bytes(), &envs); err != nil {
 			t.Fatal(err)
 		}
 		var ids []int64
-		for _, env := range envs {
+		for _, env := range envs.Rows {
 			ids = append(ids, env.ID)
 		}
 		if fmt.Sprint(ids) != want {
@@ -259,7 +259,7 @@ func TestTokenScopesAndSingleDelivery(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || !strings.HasPrefix(created.Token, "mcps_") {
 		t.Fatal("token creation failed")
 	}
-	if !strings.Contains(w.Body.String(), `"serverScope":null`) || !strings.Contains(w.Body.String(), `"toolScope":[]`) {
+	if !strings.Contains(w.Body.String(), `"serverScope":[]`) || !strings.Contains(w.Body.String(), `"toolScope":[]`) {
 		t.Fatal("scope distinction lost")
 	}
 	path := fmt.Sprintf("/api/tokens/%d", created.Record.ID)
