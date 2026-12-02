@@ -57,11 +57,11 @@ function preset(kind: 'readonly' | 'all') {
           </NSpace>
         </div>
       </NCheckboxGroup>
-      <NText depth="3" style="font-size: 12px">list_servers 始终可用。之后新增的工具不会自动授权给自定义令牌。</NText>
+      <NText depth="3" style="font-size: 12px">list_environments、list_servers 和 get_server 始终可用，结果仍受服务器授权范围限制。之后新增的工具不会自动授权给自定义令牌。</NText>
       <NAlert v-if="grantsManage" type="warning" :show-icon="false">
         “增删改服务器”允许 AI 添加、修改和删除面板中的服务器（含写入凭据）。只授予可信的客户端。
       </NAlert>
-      <NAlert v-if="empty" type="info" :show-icon="false">未勾选任何工具时，该令牌只能使用 list_servers。</NAlert>
+      <NAlert v-if="empty" type="info" :show-icon="false">未勾选任何工具时，该令牌只能查询环境、环境内服务器和单台服务器详情。</NAlert>
     </template>
   </NSpace>
 </template>

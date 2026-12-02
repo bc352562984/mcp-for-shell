@@ -5,7 +5,9 @@ const router = createRouter({
   routes: [
     { path: '/login', component: () => import('./views/Login.vue'), meta: { public: true } },
     { path: '/', component: () => import('./views/Dashboard.vue'), meta: { title: '概览' } },
-    { path: '/servers', component: () => import('./views/Servers.vue'), meta: { title: '服务器' } },
+    { path: '/environments', component: () => import('./views/Environments.vue'), meta: { title: '环境管理' } },
+    { path: '/environments/:id/servers', component: () => import('./views/Servers.vue'), meta: { title: '服务器管理' } },
+    { path: '/servers', redirect: '/environments' },
     { path: '/tokens', component: () => import('./views/Tokens.vue'), meta: { title: 'API 令牌' } },
     { path: '/audit', component: () => import('./views/Audit.vue'), meta: { title: '执行记录' } },
     { path: '/tasks', component: () => import('./views/Tasks.vue'), meta: { title: '后台任务' } },

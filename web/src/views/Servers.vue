@@ -1,54 +1,32 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
 import {
-  NButton,
-  NDataTable,
-  NCheckbox,
-  NDrawer,
-  NDrawerContent,
-  NForm,
-  NFormItem,
-  NInput,
-  NInputNumber,
-  NRadioGroup,
-  NRadio,
-  NSelect,
-  NSpin,
-  NEmpty,
-  NSpace,
-  NSwitch,
-  NTag,
-  NDynamicTags,
-  NAlert,
-  NPopconfirm,
-  NModal,
-  NCard,
-  NText,
-  useMessage,
-  type DataTableColumns,
+  NButton, NDataTable, NCheckbox, NDrawer, NDrawerContent, NForm, NFormItem,
+  NInput, NInputNumber, NRadioGroup, NRadio, NSelect, NEmpty, NSpace,
+  NSwitch, NTag, NDynamicTags, NAlert, NPopconfirm, NModal, NCard, NText,
+  NPagination, useMessage, type DataTableColumns,
 } from 'naive-ui';
-import { api, type Server, type ServerEnvironment } from '../api';
-import EnvironmentManager from '../components/EnvironmentManager.vue';
-import GroupPagination from '../components/GroupPagination.vue';
-import { useGroupPages } from '../groupPages';
+import { api, type Paginated, type Server, type ServerEnvironment } from '../api';
+import EnvironmentSelect from '../components/EnvironmentSelect.vue';
 
 const message = useMessage();
+const route = useRoute();
+const router = useRouter();
+const environmentId = computed(() => {
+  const value = String(route.params.id ?? '');
+  const id = Number(value);
+  return /^[0-9]+$/.test(value) && Number.isSafeInteger(id) && id >= 0 ? id : null;
+});
+const environment = ref<ServerEnvironment | null>(null);
 const servers = ref<Server[]>([]);
-const environments = ref<ServerEnvironment[]>([]);
-const manageEnvironments = ref(false);
+const total = ref(0);
+const page = ref(1);
+const pageSize = ref(20);
 const loading = ref(false);
 const loadError = ref('');
-let latestLoad = 0;
-const filters = reactive({ search: '', environment: null as number | null, tag: null as string | null, status: null as string | null, access: null as string | null });
-const expanded = reactive(new Set<number>());
-const { pageFor, setPage, resetPages } = useGroupPages();
-const savingOrder = ref(false);
-const dragging = ref<{ id: number; over?: number; startY: number; x: number; y: number; active: boolean; scrollPane: HTMLElement } | null>(null);
-let dragFrame = 0;
-const ungrouped = { id: 0, name: '未分组' };
-const environmentFilters = computed(() => environments.value.map(e => ({ label: e.name, value: e.id })));
-const environmentChoices = computed(() => environmentFilters.value.filter(e => e.value !== ungrouped.id));
-const tagChoices = computed(() => [...new Set(servers.value.flatMap(s => s.tags))].sort((a, b) => a.localeCompare(b, 'zh-CN')).map(t => ({ label: t, value: t })));
+const filters = reactive({ search: '', tag: '', status: null as string | null, access: null as string | null });
+const hasFilters = computed(() => !!(filters.search.trim() || filters.tag.trim() || filters.status || filters.access));
 const statusChoices = [
   { label: '已启用', value: 'enabled' }, { label: '已停用', value: 'disabled' },
   { label: '待确认指纹', value: 'pending' }, { label: '指纹已信任', value: 'trusted' },
@@ -56,166 +34,109 @@ const statusChoices = [
 const accessChoices = [
   { label: '只读', value: 'readonly' }, { label: '默认 sudo', value: 'sudo' }, { label: 'root 登录', value: 'root' },
 ];
-const search = computed(() => filters.search.trim().toLowerCase());
-const hasRowFilters = computed(() => !!(search.value || filters.tag || filters.status || filters.access));
-const hasFilters = computed(() => filters.environment !== null || hasRowFilters.value);
+let latestLoad = 0;
+let editingRequest = 0;
+let testRequest = 0;
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+let disposed = false;
+let resettingFilters = false;
 
+function clearFilterValues() {
+  resettingFilters = true;
+  Object.assign(filters, { search: '', tag: '', status: null, access: null });
+  resettingFilters = false;
+}
 function resetFilters() {
-  Object.assign(filters, { search: '', environment: null, tag: null, status: null, access: null });
+  clearFilterValues();
+  search();
 }
-
-function matches(s: Server) {
-  if (filters.tag && !s.tags.includes(filters.tag)) return false;
-  if ((filters.status === 'enabled' && !s.enabled) || (filters.status === 'disabled' && s.enabled)) return false;
-  if ((filters.status === 'trusted' && !s.hostFingerprint) || (filters.status === 'pending' && s.hostFingerprint)) return false;
-  if (filters.access === 'readonly' && !s.readonly) return false;
-  if (filters.access === 'sudo' && !s.defaultSudo) return false;
-  if (filters.access === 'root' && s.username !== 'root') return false;
-  return !search.value || [s.name, `${s.username}@${s.host}:${s.port}`, s.description, ...s.tags].some(value => value.toLowerCase().includes(search.value));
+function search() {
+  clearTimeout(searchTimer);
+  page.value = 1;
+  void load();
 }
-
-interface ServerGroup extends ServerEnvironment {
-  rows: Server[];
-  total: number;
-}
-const groups = computed(() => {
-  const byId = new Map<number, ServerGroup>();
-  for (const env of environments.value) {
-    byId.set(env.id, { ...env, total: 0, rows: [] });
-  }
-  for (const server of servers.value) {
-    const id = server.environmentId ?? ungrouped.id;
-    const group: ServerGroup = byId.get(id) ?? { id, name: server.environment ?? ungrouped.name, total: 0, rows: [] };
-    group.total++;
-    if (matches(server)) group.rows.push(server);
-    byId.set(id, group);
-  }
-  return [...byId.values()];
-});
-const visibleGroups = computed(() => groups.value.filter(g => {
-  if (filters.environment !== null && g.id !== filters.environment) return false;
-  if (hasRowFilters.value) return g.rows.length > 0;
-  return true;
-}));
-const displayedGroups = computed(() => visibleGroups.value.map(g => {
-  const page = pageFor(g.id, g.rows.length);
-  return { ...g, page, items: g.rows.slice(page.start, page.end) };
-}));
-const visibleCount = computed(() => visibleGroups.value.reduce((n, group) => n + group.rows.length, 0));
-const enabledCount = computed(() => servers.value.filter(s => s.enabled).length);
-const pendingCount = computed(() => servers.value.filter(s => !s.hostFingerprint).length);
-
-function openFirst() {
-  expanded.clear();
-  const first = visibleGroups.value[0];
-  if (first) expanded.add(first.id);
-}
-watch(filters, () => { resetPages(); openFirst(); });
-
-function toggleGroup(id: number) {
-  if (expanded.has(id)) expanded.delete(id);
-  else expanded.add(id);
-}
-
-async function moveEnvironment(id: number, target: number) {
-  if (savingOrder.value || id === target) return;
-  const previous = environments.value.map(e => e.id);
-  const from = previous.indexOf(id);
-  const to = previous.indexOf(target);
-  if (from < 0 || to < 0) return;
-  const next = [...environments.value];
-  next.splice(to, 0, ...next.splice(from, 1));
-  savingOrder.value = true;
-  try {
-    await api('PUT', '/api/environments/order', { previous, ids: next.map(e => e.id) });
-    environments.value = next;
-    openFirst();
-    message.success('环境顺序已保存');
-  } catch (err) {
-    message.error((err as Error).message);
-    await load();
-  } finally {
-    savingOrder.value = false;
-  }
-}
-
-function startDrag(event: PointerEvent, id: number) {
-  if (event.button !== 0 || !event.isPrimary || savingOrder.value) return;
-  const grip = event.currentTarget as HTMLElement;
-  grip.setPointerCapture(event.pointerId);
-  const scrollPane = grip.closest<HTMLElement>('.n-scrollbar-container') ?? document.documentElement;
-  dragging.value = { id, startY: event.clientY, x: event.clientX, y: event.clientY, active: false, scrollPane };
-}
-
-function dropTarget(x: number, y: number) {
-  const target = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-environment-id]');
-  return target ? Number(target.dataset.environmentId) : undefined;
-}
-
-function updateDragTarget() {
-  dragFrame = 0;
-  const d = dragging.value;
-  if (!d?.active) return;
-  d.over = dropTarget(d.x, d.y);
-  const { top, bottom } = d.scrollPane.getBoundingClientRect();
-  const step = d.y < top + 42 ? -12 : d.y > bottom - 42 ? 12 : 0;
-  const offset = d.scrollPane.scrollTop;
-  if (step) d.scrollPane.scrollTop += step;
-  if (offset !== d.scrollPane.scrollTop) dragFrame = requestAnimationFrame(updateDragTarget);
-}
-
-function trackDrag(event: PointerEvent) {
-  const d = dragging.value;
-  if (!d || (!d.active && Math.abs(event.clientY - d.startY) < 5)) return;
-  d.active = true;
-  d.x = event.clientX;
-  d.y = event.clientY;
-  if (!dragFrame) dragFrame = requestAnimationFrame(updateDragTarget);
-}
-
-function cancelDrag() {
-  cancelAnimationFrame(dragFrame);
-  dragFrame = 0;
-  dragging.value = null;
-}
-
-function finishDrag(event: PointerEvent) {
-  const drag = dragging.value;
-  const target = dropTarget(event.clientX, event.clientY);
-  cancelDrag();
-  if (drag?.active && target !== undefined) void moveEnvironment(drag.id, target);
-}
-onBeforeUnmount(cancelDrag);
-
-function stepEnvironment(id: number, step: number) {
-  const index = visibleGroups.value.findIndex(g => g.id === id);
-  const target = visibleGroups.value[index + step];
-  if (target) void moveEnvironment(id, target.id);
+watch(filters, () => {
+  if (resettingFilters) return;
+  clearTimeout(searchTimer);
+  ++latestLoad;
+  loading.value = true;
+  searchTimer = setTimeout(search, 250);
+}, { flush: 'sync' });
+function changePage(next: number) { clearTimeout(searchTimer); page.value = next; void load(); }
+function changeSize(size: number) { pageSize.value = size; search(); }
+function selectEnvironment(id: number | null) {
+  if (id !== null) void router.push('/environments/' + id + '/servers');
 }
 
 async function load() {
+  if (disposed) return;
+  const id = environmentId.value;
+  if (id === null) { void router.replace('/environments'); return; }
   const request = ++latestLoad;
   loading.value = true;
+  loadError.value = '';
+  const params = new URLSearchParams({
+    environmentId: String(id), page: String(page.value), pageSize: String(pageSize.value),
+    query: filters.search.trim(), tag: filters.tag.trim(), status: filters.status ?? '', access: filters.access ?? '',
+  });
   try {
-    const [hosts, envs] = await Promise.all([api<Server[]>('GET', '/api/servers'), api<ServerEnvironment[]>('GET', '/api/environments?includeUngrouped=true')]);
-    if (request !== latestLoad) return;
-    const orderChanged = environments.value.map(e => e.id).join(',') !== envs.map(e => e.id).join(',');
-    servers.value = hosts;
-    environments.value = envs;
-    if (filters.environment && !envs.some(e => e.id === filters.environment)) filters.environment = null;
-    if (orderChanged) openFirst();
-    loadError.value = '';
+    const [summary, initial] = await Promise.all([
+      api<ServerEnvironment>('GET', '/api/environments/' + id),
+      api<Paginated<Server>>('GET', '/api/servers?' + params),
+    ]);
+    if (disposed || request !== latestLoad) return;
+    let result = initial;
+    const lastPage = Math.max(1, Math.ceil(result.total / pageSize.value));
+    if (page.value > lastPage) {
+      page.value = lastPage;
+      params.set('page', String(lastPage));
+      result = await api<Paginated<Server>>('GET', '/api/servers?' + params);
+      if (disposed || request !== latestLoad) return;
+    }
+    environment.value = summary;
+    servers.value = result.rows;
+    total.value = result.total;
+    if (route.query.create === '1') {
+      openCreate();
+      const query = { ...route.query };
+      delete query.create;
+      void router.replace({ path: route.path, query });
+    }
   } catch (err) {
-    if (request === latestLoad) loadError.value = (err as Error).message;
+    if (!disposed && request === latestLoad) loadError.value = (err as Error).message;
   } finally {
-    if (request === latestLoad) loading.value = false;
+    if (!disposed && request === latestLoad) loading.value = false;
   }
 }
+
+watch(() => route.params.id, () => {
+  ++editingRequest;
+  ++testRequest;
+  clearTimeout(searchTimer);
+  page.value = 1;
+  environment.value = null;
+  servers.value = [];
+  total.value = 0;
+  showEdit.value = false;
+  editingLoading.value = null;
+  testing.value = null;
+  testResult.value = null;
+  clearFilterValues();
+  void load();
+});
 onMounted(load);
+onBeforeUnmount(() => {
+  disposed = true;
+  ++latestLoad;
+  ++editingRequest;
+  ++testRequest;
+  clearTimeout(searchTimer);
+});
 
 // ---------- edit drawer ----------
 const showEdit = ref(false);
 const editingId = ref<number | null>(null);
+const editingLoading = ref<number | null>(null);
 let initialSettings = '';
 let initialEnvironment: number | null = null;
 const saving = ref(false);
@@ -242,24 +163,30 @@ const emptyForm = () => ({
 });
 const form = reactive(emptyForm());
 
-function openCreate(environmentId: number | null = filters.environment) {
-  Object.assign(form, emptyForm(), { environmentId: environmentId || null });
+function openCreate() {
+  ++editingRequest;
+  editingLoading.value = null;
+  Object.assign(form, emptyForm(), { environmentId: environmentId.value || null });
   editingId.value = null;
   showEdit.value = true;
 }
 
-function openEdit(s: Server) {
-  Object.assign(form, emptyForm(), {
-    ...s,
-    secret: '',
-    passphrase: '',
-    sudoPassword: '',
-    defaultCwd: s.defaultCwd ?? '',
-  });
-  editingId.value = s.id;
-  initialEnvironment = s.environmentId;
-  initialSettings = JSON.stringify(serverSettings());
-  showEdit.value = true;
+async function openEdit(row: Server) {
+  const request = ++editingRequest;
+  editingLoading.value = row.id;
+  try {
+    const server = await api<Server>('GET', `/api/servers/${row.id}`);
+    if (disposed || request !== editingRequest) return;
+    Object.assign(form, emptyForm(), { ...server, secret: '', passphrase: '', sudoPassword: '', defaultCwd: server.defaultCwd ?? '' });
+    editingId.value = server.id;
+    initialEnvironment = server.environmentId;
+    initialSettings = JSON.stringify(serverSettings());
+    showEdit.value = true;
+  } catch (err) {
+    if (!disposed && request === editingRequest) message.error((err as Error).message);
+  } finally {
+    if (!disposed && request === editingRequest) editingLoading.value = null;
+  }
 }
 
 function serverSettings() {
@@ -285,61 +212,82 @@ function serverSettings() {
 }
 
 async function save() {
+  if (saving.value) return;
+  const context = editingRequest;
+  const current = () => !disposed && context === editingRequest;
   saving.value = true;
   try {
     const settings = serverSettings();
     if (editingId.value && initialSettings === JSON.stringify(settings)) {
       if (initialEnvironment !== form.environmentId) {
         await api('PATCH', `/api/servers/${editingId.value}/environment`, { environmentId: form.environmentId });
+        if (!current()) return;
         message.success('已移动服务器');
         await load();
       }
-      showEdit.value = false;
+      if (current()) showEdit.value = false;
       return;
     }
     const body = { ...settings, environmentId: form.environmentId };
     const saved = editingId.value
       ? await api<Server>('PUT', `/api/servers/${editingId.value}`, body)
       : await api<Server>('POST', '/api/servers', body);
+    if (!current()) return;
     message.success('已保存');
     showEdit.value = false;
     await load();
-    if (!saved.hostFingerprint) await testConnection(saved);
+    if (current() && !saved.hostFingerprint) await testConnection(saved);
   } catch (err) {
-    message.error((err as Error).message);
+    if (current()) message.error((err as Error).message);
   } finally {
     saving.value = false;
   }
 }
 
 async function remove(s: Server) {
-  await api('DELETE', `/api/servers/${s.id}`);
-  message.success(`已删除 ${s.name}`);
-  await load();
+  try {
+    await api('DELETE', `/api/servers/${s.id}`);
+    message.success(`已删除 ${s.name}`);
+    await load();
+  } catch (err) {
+    message.error((err as Error).message);
+  }
 }
 
 // ---------- test & trust fingerprint ----------
 const testResult = ref<{ server: Server; ok: boolean; error?: string; fingerprint: string | null; trusted: string | null; matches: boolean } | null>(null);
 const testing = ref<number | null>(null);
+const trusting = ref(false);
 
 async function testConnection(s: Server) {
+  if (disposed) return;
+  const request = ++testRequest;
   testing.value = s.id;
   try {
     const r = await api('POST', `/api/servers/${s.id}/test`);
-    testResult.value = { server: s, ...r };
+    if (!disposed && request === testRequest) testResult.value = { server: s, ...r };
   } catch (err) {
-    message.error((err as Error).message);
+    if (!disposed && request === testRequest) message.error((err as Error).message);
   } finally {
-    testing.value = null;
+    if (!disposed && request === testRequest) testing.value = null;
   }
 }
 
 async function trust() {
-  if (!testResult.value?.fingerprint) return;
-  await api('POST', `/api/servers/${testResult.value.server.id}/trust`, { fingerprint: testResult.value.fingerprint });
-  message.success('已信任主机指纹');
-  testResult.value = null;
-  await load();
+  if (!testResult.value?.fingerprint || trusting.value) return;
+  const request = testRequest;
+  trusting.value = true;
+  try {
+    await api('POST', `/api/servers/${testResult.value.server.id}/trust`, { fingerprint: testResult.value.fingerprint });
+    if (disposed || request !== testRequest) return;
+    message.success('已信任主机指纹');
+    testResult.value = null;
+    await load();
+  } catch (err) {
+    if (!disposed && request === testRequest) message.error((err as Error).message);
+  } finally {
+    trusting.value = false;
+  }
 }
 
 const columns: DataTableColumns<Server> = [
@@ -377,7 +325,7 @@ const columns: DataTableColumns<Server> = [
     render: (s) =>
       h(NSpace, { size: 4 }, () => [
         h(NButton, { size: 'small', loading: testing.value === s.id, onClick: () => testConnection(s) }, () => '测试连接'),
-        h(NButton, { size: 'small', onClick: () => openEdit(s) }, () => '编辑'),
+        h(NButton, { size: 'small', loading: editingLoading.value === s.id, onClick: () => openEdit(s) }, () => '编辑'),
         h(
           NPopconfirm,
           { onPositiveClick: () => remove(s) },
@@ -390,69 +338,52 @@ const columns: DataTableColumns<Server> = [
 
 <template>
   <div class="inventory">
+    <nav class="breadcrumb" aria-label="面包屑"><RouterLink to="/environments">环境管理</RouterLink><span aria-hidden="true">/</span><span>{{ environment?.name || '服务器' }}</span></nav>
     <header class="inventory-header">
-      <div class="inventory-title"><h1>服务器清单</h1><span>{{ environmentChoices.length }} 个环境</span></div>
+      <div class="inventory-title"><h1>{{ environment?.name || '正在加载环境…' }}</h1><p v-if="environment?.description">{{ environment.description }}</p></div>
       <div class="toolbar-actions">
-        <NButton @click="manageEnvironments = true">管理环境</NButton>
-        <NButton type="primary" @click="openCreate()"><span class="plus" aria-hidden="true">+</span>添加服务器</NButton>
+        <EnvironmentSelect v-if="environment" :value="environmentId" :selected-environment="environment" :clearable="false" :disabled="saving" class="environment-switch" aria-label="切换环境" @update:value="selectEnvironment" />
+        <NButton type="primary" :disabled="!environment || saving" @click="openCreate()"><span class="plus" aria-hidden="true">+</span>添加服务器</NButton>
       </div>
     </header>
     <div class="inventory-stats">
-      <button type="button" @click="resetFilters"><span>全部服务器</span><strong>{{ servers.length }}</strong></button>
-      <button type="button" @click="filters.status = 'enabled'"><span><i class="signal enabled"></i>已启用</span><strong>{{ enabledCount }}</strong></button>
-      <button type="button" @click="filters.status = 'pending'"><span><i class="signal pending"></i>待确认指纹</span><strong>{{ pendingCount }}</strong></button>
+      <button type="button" @click="resetFilters"><span>环境内服务器</span><strong>{{ environment?.serverCount ?? '—' }}</strong></button>
+      <button type="button" @click="filters.status = 'enabled'"><span><i class="signal enabled"></i>已启用</span><strong>{{ environment?.enabledCount ?? '—' }}</strong></button>
+      <button type="button" @click="filters.status = 'pending'"><span><i class="signal pending"></i>待确认指纹</span><strong>{{ environment?.pendingFingerprintCount ?? '—' }}</strong></button>
     </div>
-    <div class="inventory-filters">
+    <form class="inventory-filters" @submit.prevent="search">
       <NInput v-model:value="filters.search" class="server-search" clearable aria-label="搜索服务器" placeholder="搜索名称、地址、用户、标签或说明"><template #prefix><i class="search-glyph" aria-hidden="true"></i></template></NInput>
-      <NSelect v-model:value="filters.environment" aria-label="筛选环境" placeholder="全部环境" :options="environmentFilters" filterable clearable />
-      <NSelect v-model:value="filters.tag" aria-label="筛选标签" placeholder="全部标签" :options="tagChoices" filterable clearable />
+      <NInput v-model:value="filters.tag" aria-label="筛选标签" placeholder="输入完整标签" clearable />
       <NSelect v-model:value="filters.status" aria-label="筛选状态" placeholder="全部状态" :options="statusChoices" clearable />
       <NSelect v-model:value="filters.access" aria-label="筛选访问方式" placeholder="全部访问方式" :options="accessChoices" clearable />
-    </div>
-    <div v-if="hasFilters" class="result-count" aria-live="polite">显示 {{ visibleCount }} / {{ servers.length }} 台服务器 <NButton text @click="resetFilters">清除筛选</NButton></div>
+      <NButton attr-type="submit">搜索</NButton>
+    </form>
+    <div class="result-count" aria-live="polite">{{ hasFilters ? '匹配' : '共' }} {{ total }} 台服务器 <NButton v-if="hasFilters" text @click="resetFilters">清除筛选</NButton></div>
     <NAlert v-if="loadError" type="error">{{ loadError }} <NButton text @click="load">重新加载</NButton></NAlert>
-    <NSpin :show="loading">
-      <section v-for="group in displayedGroups" :key="group.id" class="environment-group"
-        :class="{ opened: expanded.has(group.id), 'drag-target': dragging?.active && dragging.id !== group.id && dragging.over === group.id, 'drag-source': dragging?.active && dragging.id === group.id }"
-        :data-environment-id="group.id" :aria-label="group.name">
-        <div class="group-heading">
-          <button type="button" class="sort-grip" :disabled="displayedGroups.length < 2 || savingOrder"
-            :aria-label="`调整${group.name}顺序`" title="拖动排序，或使用上下方向键"
-            @pointerdown="startDrag($event, group.id)" @pointermove="trackDrag" @pointerup="finishDrag" @pointercancel="cancelDrag"
-            @lostpointercapture="cancelDrag" @keydown.esc="cancelDrag" @keydown.up.prevent="stepEnvironment(group.id, -1)" @keydown.down.prevent="stepEnvironment(group.id, 1)">
-            <span aria-hidden="true"></span>
-          </button>
-          <button type="button" class="group-toggle" :aria-expanded="expanded.has(group.id)" @click="toggleGroup(group.id)">
-            <span class="folder-icon" aria-hidden="true"></span><strong>{{ group.name }}</strong>
-            <span class="group-count">{{ hasRowFilters ? `${group.rows.length} / ${group.total}` : group.total }} 台</span>
-            <i class="chevron" aria-hidden="true"></i>
-          </button>
-          <NButton size="small" secondary @click="openCreate(group.id)" :aria-label="`添加服务器到${group.name}`">添加服务器</NButton>
-        </div>
-        <template v-if="expanded.has(group.id) && !dragging?.active">
-          <NDataTable v-if="group.total && group.items.length" :columns="columns" :data="group.items" :row-key="(r: Server) => r.id" :bordered="false" :scroll-x="860" table-layout="fixed" size="small" />
-          <div v-else class="empty-group">此环境中还没有服务器</div>
-          <GroupPagination :page="group.page" :label="`${group.name}服务器分页`" @change="(n, size) => setPage(group.id, n, size)" />
+    <section class="server-table" aria-label="当前环境的服务器">
+      <NDataTable remote :loading="loading" :columns="columns" :data="servers" :row-key="(r: Server) => r.id" :bordered="false" :scroll-x="860" table-layout="fixed" size="small">
+        <template #empty>
+          <NEmpty :description="loadError ? '服务器加载失败' : hasFilters ? '没有匹配的服务器' : '此环境中还没有服务器'">
+            <template #extra>
+              <NButton v-if="loadError" size="small" @click="load">重试</NButton>
+              <NButton v-else-if="hasFilters" size="small" @click="resetFilters">重置筛选</NButton>
+              <NButton v-else size="small" :disabled="!environment" @click="openCreate()">添加服务器</NButton>
+            </template>
+          </NEmpty>
         </template>
-      </section>
-      <NEmpty v-if="!displayedGroups.length && !loading && !loadError" :description="hasFilters ? '没有匹配的服务器' : '还没有服务器'">
-        <template #extra>
-          <NButton v-if="hasFilters" size="small" @click="resetFilters">重置筛选</NButton>
-          <NButton v-else size="small" @click="openCreate()">添加服务器</NButton>
-        </template>
-      </NEmpty>
-    </NSpin>
+      </NDataTable>
+    </section>
+    <nav class="pagination" aria-label="服务器分页"><NPagination :page="page" :page-size="pageSize" :item-count="total" :page-slot="5" :page-sizes="[10, 20, 50, 100]" show-size-picker :disabled="loading" @update:page="changePage" @update:page-size="changeSize" /></nav>
   </div>
-  <EnvironmentManager v-model:show="manageEnvironments" :environments="groups.filter(g => g.id !== ungrouped.id)" @changed="load" />
 
-  <NDrawer v-model:show="showEdit" width="min(520px, 100vw)">
-    <NDrawerContent :title="editingId ? '编辑服务器' : '添加服务器'" closable>
-      <NForm label-placement="top">
+  <NDrawer v-model:show="showEdit" width="min(520px, 100vw)" :mask-closable="!saving" :close-on-esc="!saving">
+    <NDrawerContent :title="editingId ? '编辑服务器' : '添加服务器'" :closable="!saving">
+      <NForm label-placement="top" :disabled="saving">
         <NFormItem label="名称（AI 通过名称选择服务器）" required>
           <NInput v-model:value="form.name" placeholder="例如 web-01" />
         </NFormItem>
         <NFormItem label="所属环境">
-          <NSelect v-model:value="form.environmentId" aria-label="所属环境" placeholder="未分组" :options="environmentChoices" filterable clearable />
+          <EnvironmentSelect v-model:value="form.environmentId" aria-label="所属环境" placeholder="未分组" :include-ungrouped="false" :selected-environment="environment" :disabled="saving" />
         </NFormItem>
         <NSpace :wrap="false">
           <NFormItem label="主机" required style="flex: 1">
@@ -524,15 +455,15 @@ const columns: DataTableColumns<Server> = [
       </NForm>
       <template #footer>
         <NSpace>
-          <NButton @click="showEdit = false">取消</NButton>
+          <NButton :disabled="saving" @click="showEdit = false">取消</NButton>
           <NButton type="primary" :loading="saving" @click="save">保存</NButton>
         </NSpace>
       </template>
     </NDrawerContent>
   </NDrawer>
 
-  <NModal :show="!!testResult" @update:show="(v: boolean) => !v && (testResult = null)">
-    <NCard v-if="testResult" :title="`连接测试：${testResult.server.name}`" style="width: 560px" closable @close="testResult = null">
+  <NModal :show="!!testResult" :mask-closable="!trusting" :close-on-esc="!trusting" @update:show="(v: boolean) => !v && (testResult = null)">
+    <NCard v-if="testResult" :title="`连接测试：${testResult.server.name}`" style="width: min(560px, 94vw)" :closable="!trusting" @close="testResult = null">
       <NSpace vertical>
         <NAlert v-if="testResult.ok" type="success" :show-icon="false">登录成功</NAlert>
           <NAlert v-else-if="testResult.fingerprint && !testResult.trusted" type="info" :show-icon="false">已取得主机指纹。核对并信任后，再次测试即可验证登录凭据。</NAlert>
@@ -553,8 +484,8 @@ const columns: DataTableColumns<Server> = [
       </NSpace>
       <template #footer>
         <NSpace justify="end">
-          <NButton @click="testResult = null">关闭</NButton>
-          <NButton v-if="testResult.fingerprint && !testResult.matches" type="primary" @click="trust">信任此指纹</NButton>
+          <NButton :disabled="trusting" @click="testResult = null">关闭</NButton>
+          <NButton v-if="testResult.fingerprint && !testResult.matches" type="primary" :loading="trusting" @click="trust">信任此指纹</NButton>
         </NSpace>
       </template>
     </NCard>
@@ -563,11 +494,16 @@ const columns: DataTableColumns<Server> = [
 
 <style scoped>
 .inventory { width: 100%; max-width: 1540px; margin: 0 auto; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; color: #16362e; }
-.inventory-header, .inventory-title, .toolbar-actions, .group-heading, .group-toggle, .result-count { display: flex; align-items: center; gap: 12px; }
+.breadcrumb, .inventory-header, .toolbar-actions, .result-count { display: flex; align-items: center; gap: 12px; }
+.breadcrumb { font-size: 13px; color: #6b8177; }
+.breadcrumb a { color: #17664f; text-decoration: none; }
+.breadcrumb a:hover { text-decoration: underline; }
 .inventory-header { justify-content: space-between; flex-wrap: wrap; }
-.inventory-title { align-items: baseline; gap: 14px; }
-.inventory-title h1 { font-size: clamp(24px, 3vw, 33px); margin: 0; font-weight: 680; line-height: 1.35; letter-spacing: -.04em; }
-.inventory-title > span, .result-count { color: #526b62; font-size: 13px; }
+.inventory-title { flex: 1; min-width: 180px; }
+.inventory-title h1 { font-size: clamp(24px, 3vw, 33px); margin: 0; font-weight: 680; line-height: 1.35; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.inventory-title p { color: #61766c; font-size: 13px; margin: 6px 0 0; overflow-wrap: anywhere; }
+.environment-switch { width: 210px; }
+.result-count { color: #526b62; font-size: 13px; }
 .plus { font-size: 20px; font-weight: 400; line-height: 1; margin-right: 6px; }
 .inventory-stats { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); background: #173f37; color: white; border-radius: 14px; overflow: hidden; }
 .inventory-stats button { position: relative; text-align: left; display: flex; align-items: center; justify-content: space-between; gap: 6px; background: transparent; border: 0; color: inherit; padding: 14px clamp(12px, 2vw, 28px); font: inherit; cursor: pointer; }
@@ -577,31 +513,19 @@ const columns: DataTableColumns<Server> = [
 .inventory-stats strong { font: 500 clamp(24px, 3vw, 36px)/1.1 'Inter','Segoe UI',sans-serif; letter-spacing: -.06em; font-variant-numeric: tabular-nums; }
 .signal { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .enabled { background: #abe7ad; } .pending { background: #f4c380; }
-.inventory-filters { display: grid; grid-template-columns: minmax(218px,2.1fr) repeat(4,minmax(100px,1fr)); align-items: center; gap: 8px; background: white; padding: 12px; border: 1px solid #d8e4de; border-radius: 12px; }
+.inventory-filters { display: grid; grid-template-columns: minmax(218px,2.1fr) repeat(3,minmax(110px,1fr)) auto; align-items: center; gap: 8px; background: white; padding: 12px; border: 1px solid #d8e4de; border-radius: 12px; }
 .search-glyph { display: block; width: 11px; height: 11px; border: 1.5px solid #6b857b; border-radius: 50%; position: relative; margin: 0 4px 2px 1px; }
 .search-glyph::after { content: ''; position: absolute; width: 6px; height: 1.5px; bottom: -2px; right: -4px; transform: rotate(45deg); background: #6b857b; }
-.environment-group { border: 1px solid #d6e1db; border-radius: 12px; overflow: hidden; background: #fff; margin-bottom: 10px; }
-.environment-group.opened { border-color: #9cbcad; box-shadow: 0 3px 12px #173c3010; }
-.group-heading { padding: 0 15px 0 8px; gap: 4px; }
-.opened .group-heading { background: #f1f7f3; }
-.sort-grip { cursor: grab; touch-action: none; flex: none; width: 25px; align-self: stretch; border: 0; background: transparent; display: grid; place-items: center; }
-.sort-grip span { display: block; width: 10px; height: 16px; background: radial-gradient(circle, #7a9289 1.3px, transparent 1.5px) 0 0 / 5px 5px; }
-.sort-grip:active { cursor: grabbing; }
-.sort-grip:disabled { opacity: .35; cursor: default; }
-.drag-source { opacity: .64; } .environment-group.drag-target { outline: 2px solid #18775c; outline-offset: -2px; }
-.group-toggle { flex: 1; min-width: 0; padding: 14px 7px; text-align: left; color: #193e32; border: 0; background: transparent; cursor: pointer; font: inherit; }
-.group-toggle strong { overflow-wrap: anywhere; }
-.folder-icon { position: relative; flex: none; width: 18px; height: 12px; border: 1.5px solid #397258; border-radius: 3px; background: #e1efe5; margin: 3px 1px 0; }
-.folder-icon::before { content: ''; width: 8px; height: 3px; top: -5px; left: -1px; position: absolute; background: #e1efe5; border: 1.5px solid #397258; border-bottom: none; border-radius: 2px 3px 0 0; }
-.group-count { white-space: nowrap; border-radius: 20px; background: #eaf0ec; padding: 1px 8px; font-size: 12px; color: #536b61; }
-.chevron { width: 6px; height: 6px; border: solid #71857b; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); flex: none; margin-left: auto; margin-right: 8px; }
-.group-toggle[aria-expanded="true"] .chevron { transform: rotate(45deg); }
-.empty-group { padding: 22px 24px; border-top: 1px solid #e4ece6; color: #64786f; font-size: 13px; }
-.environment-group :deep(.n-data-table-th) { color: #52675d; background: #fafcfb; }
-@media (max-width: 1080px) { .inventory-filters { grid-template-columns: repeat(4,minmax(0,1fr)); } .server-search { grid-column: 1/-1; } }
+.server-table { border: 1px solid #d6e1db; border-radius: 12px; overflow: hidden; background: #fff; }
+.server-table :deep(.n-data-table-th) { color: #52675d; background: #fafcfb; }
+.pagination { display: flex; justify-content: flex-end; overflow-x: auto; padding-bottom: 3px; }
+@media (max-width: 1080px) { .inventory-filters { grid-template-columns: repeat(3,minmax(0,1fr)) auto; } .server-search { grid-column: 1/-1; } }
 @media (max-width: 650px) {
-  .inventory { gap: 12px; } .inventory-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .inventory { gap: 12px; }
+  .inventory-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .toolbar-actions { flex-basis: 100%; justify-content: space-between; }
+  .environment-switch { flex: 1; min-width: 0; }
   .inventory-stats button { flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px; }
-  .group-heading { padding-right: 8px; } .group-toggle { gap: 6px; }
+  .inventory-stats span { font-size: 12px; }
 }
 </style>

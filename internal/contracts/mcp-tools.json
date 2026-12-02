@@ -1,20 +1,121 @@
 [
   {
-    "name": "list_servers",
-    "title": "列出服务器",
-    "description": "列出可访问服务器的名称、地址、所属环境、标签、只读状态和单机命令默认 sudo 设置。可按环境名称和标签筛选。",
+    "name": "list_environments",
+    "title": "查询环境目录",
+    "description": "分页列出可访问环境的 ID、名称、说明和 server_count（当前令牌可访问且已启用的服务器数），不包含服务器明细。先根据用途和数量选择环境，再调用 list_servers 搜索或分页。受限令牌只看到含有可访问且已启用服务器的环境。返回 items、total、page、page_size、has_more、next_page。",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "tag": {
-          "description": "只列出带该标签的服务器",
-          "type": "string"
+        "query": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "搜索关键词，支持名称或说明；优先搜索后按需翻页"
         },
-        "environment": {
-          "description": "按管理面板中的环境名称精确匹配；未分配环境的服务器用“未分组”",
-          "type": "string"
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647,
+          "description": "页码，从 1 开始，默认 1；按需翻页，不要自动遍历全部分页"
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "每页数量，默认 20，最多 100"
         }
       },
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_servers",
+    "title": "查询环境内服务器",
+    "description": "在一个指定环境内按权限、关键词和标签分页查询服务器。先调用 list_environments 了解环境用途与数量，再选择目标环境。返回 items 简要列表（name、description、tags、readonly）和 total、page、page_size、has_more、next_page；需要地址等单机配置时调用 get_server。不要自动遍历全部环境或分页。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "environment_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "list_environments 返回的环境 ID，0 表示未分组；与 environment 至少提供一个，同时提供时必须一致"
+        },
+        "environment": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "环境名称，忽略首尾空白并精确匹配；未分组用“未分组”。查询不会创建环境"
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "搜索服务器名称、地址、用户名、说明或标签；%、_ 按普通字符匹配"
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "按一个完整标签精确筛选，与 environment、query 取交集"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647,
+          "description": "页码，从 1 开始，默认 1；按需翻页，不要自动遍历全部分页"
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "每页数量，默认 20，最多 100"
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "required": [
+            "environment_id"
+          ]
+        },
+        {
+          "required": [
+            "environment"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_server",
+    "title": "查询单台服务器",
+    "description": "按全局唯一服务器名称获取可访问且已启用服务器的公开配置，包括地址、所属环境、完整标签与说明、默认目录、只读和 sudo 设置。不返回密码、私钥、口令等凭据。已知准确名称时可以直接调用，无需先扫描目录。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
       "$schema": "http://json-schema.org/draft-07/schema#"
     },
     "annotations": {
@@ -78,7 +179,7 @@
   {
     "name": "exec_batch",
     "title": "批量执行",
-    "description": "在已登记的 Linux 服务器上执行同一条命令。root 账户可直接执行；开启了默认 sudo 的服务器按单机规则自动提权，命令中也可显式使用 sudo（只读主机除外）。用 servers 指定名称列表，或用 tag 按标签选择（两者可同时使用取交集）。background=false 时等待全部完成并返回每台的结果；background=true 时为每台启动后台任务并立即返回 task_id。",
+    "description": "在选定服务器上执行同一条命令。每次最多 100 台。用 servers 指定准确名称，或用 tag 和环境选择目标；只按 tag 选择时必须提供 environment_id 或 environment。servers、tag、环境同时提供时取交集，显式名称不属于指定环境时拒绝整个调用。先完整校验目标再开始执行，超过上限时拒绝，不会静默截取。root、默认 sudo 和只读规则与单机一致。background=false 返回每台状态和有长度限制的输出；需要增量日志时使用 background=true 返回 task_id，再调用 get_task_output。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -86,10 +187,15 @@
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "minItems": 1,
+          "maxItems": 100,
+          "description": "准确服务器名称，最多 100 个；重复名称只执行一次"
         },
         "tag": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
         },
         "command": {
           "type": "string",
@@ -127,12 +233,43 @@
         },
         "background": {
           "type": "boolean"
+        },
+        "environment_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "list_environments 返回的环境 ID，0 表示未分组；与 environment 至少提供一个，同时提供时必须一致"
+        },
+        "environment": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "环境名称，忽略首尾空白并精确匹配；未分组用“未分组”。查询不会创建环境"
         }
       },
       "required": [
         "command"
       ],
-      "$schema": "http://json-schema.org/draft-07/schema#"
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "required": [
+            "servers"
+          ]
+        },
+        {
+          "required": [
+            "tag",
+            "environment_id"
+          ]
+        },
+        {
+          "required": [
+            "tag",
+            "environment"
+          ]
+        }
+      ]
     },
     "annotations": {
       "destructiveHint": true,
@@ -567,7 +704,7 @@
   {
     "name": "add_server",
     "title": "添加服务器",
-    "description": "在管理面板中注册一台新服务器，可指定已有的所属环境及标签。凭据（密码、私钥、sudo 密码）服务端接收后立刻加密存储，不会出现在任何工具返回值里。添加后可使用 test_server 获取主机指纹；由用户通过独立可信来源核对后，使用 trust_server_fingerprint（需单独授权）或在面板确认，最后再次测试连接。",
+    "description": "在管理面板中注册一台新服务器，可指定所属环境及标签。凭据（密码、私钥、sudo 密码）服务端接收后立刻加密存储，不会出现在任何工具返回值里。添加后可使用 test_server 获取主机指纹；由用户通过独立可信来源核对后，使用 trust_server_fingerprint（需单独授权）或在面板确认，最后再次测试连接。 指定 environment 时自动创建不存在的合法环境，并返回 environment_created；无需先创建环境。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -618,7 +755,7 @@
           "type": "string"
         },
         "environment": {
-          "description": "管理面板中已有的环境名称，例如“生产环境”或“测试环境”。省略、null 或“未分组”表示不分配环境；不存在的名称会报错，需先在面板创建环境",
+          "description": "目标环境名称：存在则复用，不存在则与服务器保存一起创建，返回 environment_created。名称为 1–64 个字符，忽略首尾空白，不允许换行。null 或“未分组”表示移出环境。省略时放入未分组。",
           "type": [
             "string",
             "null"
@@ -680,7 +817,7 @@
   {
     "name": "update_server",
     "title": "修改服务器",
-    "description": "修改服务器的元信息（名称、所属环境、说明、标签、默认目录、只读模式、启用状态）。不涉及凭据，凭据请在面板中修改。",
+    "description": "修改服务器的元信息（名称、所属环境、说明、标签、默认目录、只读模式、启用状态）。不涉及凭据，凭据请在面板中修改。 指定 environment 时自动创建不存在的合法环境，并返回 environment_created；无需先创建环境。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -696,7 +833,7 @@
           "pattern": "^[A-Za-z0-9._-]+$"
         },
         "environment": {
-          "description": "要移入的已有环境名称。省略则保留原环境；null 或“未分组”表示移出当前环境；不存在的名称会报错，不会自动创建环境",
+          "description": "目标环境名称：存在则复用，不存在则与服务器保存一起创建，返回 environment_created。名称为 1–64 个字符，忽略首尾空白，不允许换行。null 或“未分组”表示移出环境。省略时保留原环境；只改环境不会中断 SSH 连接或现有任务。",
           "type": [
             "string",
             "null"

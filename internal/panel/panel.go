@@ -56,17 +56,22 @@ func New(opts Options) http.Handler {
 	protected.HandleFunc("POST /api/auth/password", p.password)
 	protected.HandleFunc("GET /api/overview", p.overview)
 	protected.HandleFunc("GET /api/environments", p.environments)
+	protected.HandleFunc("GET /api/environments/{id}", p.environment)
 	protected.HandleFunc("PUT /api/environments/order", p.reorderEnvironments)
 	protected.HandleFunc("POST /api/environments", p.saveEnvironment)
 	protected.HandleFunc("PUT /api/environments/{id}", p.saveEnvironment)
 	protected.HandleFunc("DELETE /api/environments/{id}", p.deleteEnvironment)
 	protected.HandleFunc("GET /api/servers", p.servers)
+	protected.HandleFunc("GET /api/servers/names", p.serverNames)
+	protected.HandleFunc("GET /api/servers/{id}", p.server)
 	protected.HandleFunc("POST /api/servers", p.saveServer)
 	protected.HandleFunc("PUT /api/servers/{id}", p.saveServer)
 	protected.HandleFunc("PATCH /api/servers/{id}/environment", p.moveServer)
 	protected.HandleFunc("DELETE /api/servers/{id}", p.deleteServer)
 	protected.HandleFunc("POST /api/servers/{id}/trust", p.trust)
 	protected.HandleFunc("GET /api/tokens", p.tokens)
+	protected.HandleFunc("GET /api/tokens/{id}", p.token)
+	protected.HandleFunc("GET /api/tokens/{id}/servers", p.tokenServers)
 	protected.HandleFunc("POST /api/tokens", p.saveToken)
 	protected.HandleFunc("PUT /api/tokens/{id}", p.saveToken)
 	protected.HandleFunc("DELETE /api/tokens/{id}", p.dropToken)
@@ -167,12 +172,13 @@ func (p *panel) runtime(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *panel) overview(w http.ResponseWriter, r *http.Request) {
-	servers, err := p.Store.ListServers()
+	var servers, active int64
+	err := p.Store.DB.QueryRow("SELECT COUNT(*) FROM servers").Scan(&servers)
 	if err != nil {
 		result(w, nil, err)
 		return
 	}
-	tokens, err := p.Store.ListTokens()
+	err = p.Store.DB.QueryRow("SELECT COUNT(*) FROM api_tokens WHERE revoked=0").Scan(&active)
 	if err != nil {
 		result(w, nil, err)
 		return
@@ -186,14 +192,8 @@ func (p *panel) overview(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, "运行服务不可用")
 		return
 	}
-	active := 0
-	for _, token := range tokens {
-		if token["revoked"] == false {
-			active++
-		}
-	}
 	writeJSON(w, 200, map[string]any{
-		"servers": len(servers), "tokens": active, "publicUrl": p.PublicURL, "tls": p.TLS,
+		"servers": servers, "tokens": active, "publicUrl": p.PublicURL, "tls": p.TLS,
 		"mcpSessions": snapshot["mcpSessions"], "runningTasks": snapshot["runningTasks"],
 		"pendingSudo": snapshot["pendingSudo"], "sshConnections": snapshot["sshConnections"],
 	})

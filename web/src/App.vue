@@ -40,14 +40,14 @@ const link = (path: string, label: string, badge = false) => () =>
 
 const menu = computed<MenuOption[]>(() => [
   { key: '/', label: link('/', '概览') },
-  { key: '/servers', label: link('/servers', '服务器') },
+  { key: '/environments', label: link('/environments', '环境管理') },
   { key: '/tokens', label: link('/tokens', 'API 令牌') },
   { key: '/audit', label: link('/audit', '执行记录') },
   { key: '/tasks', label: link('/tasks', '后台任务') },
   { key: '/sudo', label: link('/sudo', 'sudo 请求', true) },
   { key: '/settings', label: link('/settings', '设置') },
 ]);
-const activeKey = computed(() => (route.path.startsWith('/sudo') ? '/sudo' : route.path));
+const activeKey = computed(() => route.path.startsWith('/sudo') ? '/sudo' : route.path.startsWith('/environments') ? '/environments' : route.path);
 
 // Poll pending sudo requests so the admin notices them from any page.
 let timer: number | undefined;

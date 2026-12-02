@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,6 +16,7 @@ if (!process.env.MCP_LEGACY_ROOT) throw new Error('Set MCP_LEGACY_ROOT to the le
 const legacyRoot = path.resolve(process.env.MCP_LEGACY_ROOT);
 const scratch = await mkdtemp(path.join(tmpdir(), 'mcp-shell-compat-'));
 const dataDir = path.join(scratch, 'data');
+const backupDir = path.join(scratch, 'before-upgrade');
 const nodeCommand = [process.execPath, path.join(legacyRoot, 'server/src/index.ts')];
 const admin = 'compat-admin';
 const password = () => randomBytes(24).toString('base64url');
@@ -184,6 +185,7 @@ try {
   const original = await inspectCredentials({
     secret_enc: secrets.secret, passphrase_enc: secrets.passphrase, sudo_password_enc: secrets.sudoPassword,
   });
+  await cp(dataDir, backupDir, { recursive: true });
   console.log('PASS Node fixture, SDK discovery and original credential format');
 
   await withBackend([goBinary, '-env-file='], async url => {
@@ -193,11 +195,10 @@ try {
     const goCatalog = legacyCatalog.map(group => ({ ...group, tools: group.tools.map(goToolName) }));
     goCatalog.find(group => group.key === 'manage_servers').tools.push('test_server');
     goCatalog.push({"key":"trust_server_fingerprint","label":"确认首次 SSH 主机指纹","group":"管理","tools":["trust_server_fingerprint"],"explicit":true});
-    const goTools = legacyTools.map(goToolName).sort();
+    const goTools = [...legacyTools.map(goToolName), 'list_environments', 'get_server'].sort();
     assert.deepEqual(await api('GET', 'tools'), goCatalog, 'panel catalog preserves legacy permission keys with prefixed MCP names');
     assert.deepEqual((await api('GET', 'policy')).defaults, legacyDefaults, 'default policy matches original Node backend');
-    const servers = await api('GET', 'servers');
-    const server = servers.find(item => item.id === serverId);
+    const server = await api('GET', 'servers/' + serverId);
     assert.ok(server?.hasSecret && server.hasPassphrase && server.hasSudoPassword);
     for (const name of Object.keys(secrets)) assert.ok(!(name in server), 'private field removed: ' + name);
     const edited = await api('PUT', 'servers/' + serverId, { ...input, secret: newSecret, passphrase: null });
@@ -206,9 +207,9 @@ try {
     issued = await api('POST', 'tokens', { name: 'go-created', toolScope: [], serverScope: [input.name] });
     await withClient(url, legacy.token, async (client, sessionId) => {
       assert.deepEqual(await toolNames(client), goTools);
-      const result = await client.callTool({ name: 'list_servers', arguments: {} });
+      const result = await client.callTool({ name: 'list_servers', arguments: { environment_id: 0 } });
       assert.ok(!result.isError);
-      assert.deepEqual(JSON.parse(result.content[0].text).map(item => item.name), [input.name]);
+      assert.deepEqual(JSON.parse(result.content[0].text).items.map(item => item.name), [input.name]);
       const denied = await client.callTool({ name: 'list_tasks', arguments: {} });
       assert.equal(denied.isError, true, 'discovery and authorization are independent for ordinary tools');
       assert.equal(await sessionStatus(url, issued.token, sessionId), 403, 'token cannot use another token’s session');
@@ -237,7 +238,22 @@ try {
     assert.equal(tokens.find(token => token.id === legacy.record.id)?.revoked, true);
     await withClient(url, issued.token, async client => { assert.deepEqual(await toolNames(client), legacyTools); });
   });
-  console.log('PASS original Node backend accepts Go credentials, password and token after rollback');
+  console.log('PASS original Node backend reads Go credentials, password and token');
+
+  // A deployment rollback restores the entire pre-upgrade snapshot. Verify
+  // that path as well; upgrade-time writes are intentionally not in the backup.
+  await rm(dataDir, { recursive: true, force: true });
+  await cp(backupDir, dataDir, { recursive: true });
+  await withBackend(nodeCommand, async url => {
+    const api = adminApi(url);
+    await api('POST', 'auth/login', { username: admin, password: nodePassword });
+    const tokens = await api('GET', 'tokens');
+    assert.equal(tokens.find(token => token.id === legacy.record.id)?.revoked, false);
+    assert.ok(!tokens.some(token => token.id === issued.record.id), 'Go-created token is outside the restored snapshot');
+    await withClient(url, legacy.token, async client => { assert.deepEqual(await toolNames(client), legacyTools); });
+  });
+  await inspectCredentials({ secret_enc: secrets.secret, passphrase_enc: secrets.passphrase, sudo_password_enc: secrets.sudoPassword });
+  console.log('PASS restoring the complete pre-upgrade backup preserves original access and credentials');
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
 }

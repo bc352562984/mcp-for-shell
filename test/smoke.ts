@@ -23,6 +23,16 @@ async function api<T = any>(method: string, path: string, body?: unknown): Promi
   return data as T;
 }
 
+// Explicit inventory search for fixture cleanup; ordinary UI/MCP calls stay scoped.
+async function serverSearch(query: string): Promise<any[]> {
+  const result: any[] = [];
+  for (let page = 1;; page++) {
+    const data = await api('GET', `/api/servers?allEnvironments=true&pageSize=100&page=${page}&query=${encodeURIComponent(query)}`);
+    result.push(...data.rows);
+    if (page * data.pageSize >= data.total) return result;
+  }
+}
+
 let failures = 0;
 function check(name: string, cond: boolean, detail?: unknown) {
   console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}`);
@@ -37,7 +47,7 @@ const textOf = (r: any) => (r.content as { text: string }[]).map((c) => c.text).
 await api('POST', '/api/auth/login', { username: env('ADMIN_USERNAME', 'admin'), password: env('ADMIN_PASSWORD') });
 
 // Fresh server record
-for (const s of await api<any[]>('GET', '/api/servers')) if (s.name.startsWith('smoke-')) await api('DELETE', `/api/servers/${s.id}`);
+for (const s of await serverSearch('smoke-')) if (s.name.startsWith('smoke-')) await api('DELETE', `/api/servers/${s.id}`);
 const srv = await api('POST', '/api/servers', {
   name: 'smoke-local',
   host: env('SSH_HOST', '127.0.0.1'),
@@ -70,21 +80,22 @@ for (const oldName of ['read_file', 'write_file', 'edit_file']) {
   check(`${oldName} exposed only with ssh_ prefix`, listedNames.includes(`ssh_${oldName}`) && !listedNames.includes(oldName), listedNames);
 }
 
-r = await call('list_servers', {});
+r = await call('list_servers', { environment_id: 0 });
 check('list_servers shows server', textOf(r).includes('smoke-local'));
 const checkEnv = await api('POST', '/api/environments', { name: `smoke-inventory-${srv.id}-${Date.now()}` });
 try {
   await api('PATCH', `/api/servers/${srv.id}/environment`, { environmentId: checkEnv.id });
   r = await call('list_servers', { environment: checkEnv.name, tag: 'smoke' });
-  const members = JSON.parse(textOf(r));
-  check('list_servers intersects environment and tag', members.length === 1 && members[0].name === srv.name && members[0].environment === checkEnv.name);
+  const page = JSON.parse(textOf(r));
+  const members = page.items;
+  check('list_servers intersects environment and tag', members.length === 1 && members[0].name === srv.name && page.environment_id === checkEnv.id);
   r = await call('list_servers', { environment: checkEnv.name, tag: 'missing-smoke-tag' });
-  check('nonmatching environment/tag intersection is empty', JSON.parse(textOf(r)).length === 0);
+  check('nonmatching environment/tag intersection is empty', JSON.parse(textOf(r)).items.length === 0);
 } finally {
   await api('DELETE', `/api/environments/${checkEnv.id}`);
 }
 r = await call('list_servers', { environment: '未分组', tag: 'smoke' });
-check('deleting environment returns server to ungrouped', JSON.parse(textOf(r)).some((s: any) => s.name === srv.name && s.environment === null));
+check('deleting environment returns server to ungrouped', JSON.parse(textOf(r)).environment_id === 0 && JSON.parse(textOf(r)).items.some((s: any) => s.name === srv.name));
 
 r = await call('exec_command', { server: 'smoke-local', command: 'echo hello; echo oops >&2; exit 3' });
 check('exec stdout/stderr/exit', textOf(r).includes('hello') && textOf(r).includes('oops') && textOf(r).includes('exit_code: 3') && r.isError, textOf(r));
@@ -144,7 +155,7 @@ check('sudo command succeeds with panel password', textOf(r).includes('\n0\n') |
 check('sudo prompt marker not leaked', !textOf(r).includes('__MCP_'), textOf(r));
 
 // --- stored sudo password ---
-const full = (await api<any[]>('GET', '/api/servers')).find((s) => s.id === srv.id);
+const full = await api('GET', `/api/servers/${srv.id}`);
 await api('PUT', `/api/servers/${srv.id}`, { ...full, sudoPassword: env('SSH_PASS'), secret: undefined });
 r = await call('exec_command', { server: 'smoke-local', command: 'sudo -k; sudo whoami' });
 check('stored sudo password used automatically', textOf(r).includes('root') && (await api<any[]>('GET', '/api/sudo')).length === 0, textOf(r));
@@ -226,9 +237,9 @@ r = await call('get_task_output', { task_id: longId });
 check('kill_task', textOf(r).includes('state: killed'), textOf(r));
 
 // --- batch ---
-r = await call('exec_batch', { tag: 'smoke', command: 'hostname' });
+r = await call('exec_batch', { environment_id: 0, tag: 'smoke', command: 'hostname' });
 check('exec_batch by tag', textOf(r).includes('成功 1/1'), textOf(r));
-r = await call('exec_batch', { tag: 'smoke', command: 'echo bg', background: true });
+r = await call('exec_batch', { environment_id: 0, tag: 'smoke', command: 'echo bg', background: true });
 check('exec_batch background', textOf(r).includes('task_id'), textOf(r));
 
 // --- audit & stats ---
@@ -264,7 +275,7 @@ r = await c3.callTool({ name: 'exec_command', arguments: { server: 'smoke-local'
 check('allowed tool works', textOf(r).includes('allowed'), textOf(r));
 r = await c3.callTool({ name: 'ssh_read_file', arguments: { server: 'smoke-local', path: '/etc/hostname' } });
 check('disallowed tool rejected', r.isError && textOf(r).includes('无权使用工具'), textOf(r));
-r = await c3.callTool({ name: 'list_servers', arguments: {} });
+r = await c3.callTool({ name: 'list_servers', arguments: { environment_id: 0 } });
 check('list_servers always available', !r.isError && textOf(r).includes('smoke-local'), textOf(r));
 await c3.close();
 
@@ -291,13 +302,13 @@ r = await c4.callTool({ name: 'add_server', arguments: { name: 'smoke-added', ho
 check('add_server rejects duplicate name', r.isError, textOf(r));
 r = await c4.callTool({ name: 'update_server', arguments: { name: 'smoke-added', new_name: 'smoke-renamed', description: 'renamed by mcp', environment: null } });
 check('update_server renames', !r.isError && textOf(r).includes('smoke-renamed'), textOf(r));
-const afterUpdate = (await api<any[]>('GET', '/api/servers')).find((s) => s.name === 'smoke-renamed');
+const afterUpdate = (await serverSearch('smoke-')).find((s) => s.name === 'smoke-renamed');
 check('update_server keeps stored credential', afterUpdate?.hasSecret === true && afterUpdate?.description === 'renamed by mcp', afterUpdate);
 check('update_server clears environment without clearing tags', afterUpdate?.environmentId === null && afterUpdate?.tags.includes('smoke-added'), afterUpdate);
 r = await c4.callTool({ name: 'exec_command', arguments: { server: 'smoke-local', command: 'id' } });
 check('manage-only token cannot exec', r.isError && textOf(r).includes('无权使用工具'), textOf(r));
 r = await c4.callTool({ name: 'delete_server', arguments: { name: 'smoke-renamed' } });
-check('delete_server removes server', !r.isError && !(await api<any[]>('GET', '/api/servers')).some((s) => s.name === 'smoke-renamed'), textOf(r));
+check('delete_server removes server', !r.isError && !(await serverSearch('smoke-')).some((s) => s.name === 'smoke-renamed'), textOf(r));
 await api('DELETE', `/api/environments/${managedEnvironment.id}`);
 await c4.close();
 

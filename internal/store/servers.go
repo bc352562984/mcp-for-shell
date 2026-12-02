@@ -49,6 +49,16 @@ func publicServer(db queryer, id int64) (map[string]any, error) {
 
 func (s *Store) Server(id int64) (map[string]any, error) { return publicServer(s.DB, id) }
 
+// PublicServerByName is for discovery. Unlike ServerByName, it never reads or
+// decrypts authentication material.
+func (s *Store) PublicServerByName(name string) (map[string]any, error) {
+	row, err := queryOne(s.DB, "SELECT "+publicColumns+" FROM servers WHERE name=?", name)
+	if err != nil {
+		return nil, err
+	}
+	return row, serverView(row)
+}
+
 // ServerByName is for internal use and returns decrypted credentials.
 func (s *Store) ServerByName(name string) (map[string]any, error) {
 	row, err := queryOne(s.DB, "SELECT "+serverColumns+", secret_enc AS secret,passphrase_enc AS passphrase,sudo_password_enc AS sudoPassword FROM servers WHERE name=?", name)
@@ -154,6 +164,10 @@ func (s *Store) CreateServer(input map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	created, err := prepareEnvironment(tx, data, input)
+	if err != nil {
+		return nil, err
+	}
 	ts := now()
 	res, err := tx.Exec(`INSERT INTO servers (name,host,port,username,auth_type,secret_enc,passphrase_enc,sudo_password_enc,tags,description,default_cwd,readonly,default_sudo,blocked_paths,enabled,environment_id,created_at,updated_at)
  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, data["name"], data["host"], data["port"], data["username"], data["authType"], data["secret"], data["passphrase"], data["sudoPassword"], data["tags"], data["description"], data["defaultCwd"], data["readonly"], data["defaultSudo"], data["blockedPaths"], data["enabled"], data["environmentId"], ts, ts)
@@ -164,7 +178,32 @@ func (s *Store) CreateServer(input map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return commitServer(tx, id)
+	return commitServerEnvironment(tx, id, input, created)
+}
+
+func prepareEnvironment(tx *sql.Tx, data, input map[string]any) (bool, error) {
+	value, set := input["environment"]
+	if !set {
+		return false, nil
+	}
+	if _, alsoID := input["environmentId"]; alsoID {
+		return false, errors.New("environment 和 environmentId 不能同时指定")
+	}
+	id, created, err := ensureEnvironment(tx, value)
+	if err == nil {
+		data["environmentId"] = id
+	}
+	return created, err
+}
+
+func commitServerEnvironment(tx *sql.Tx, id int64, input map[string]any, created bool) (map[string]any, error) {
+	row, err := commitServer(tx, id)
+	if err == nil {
+		if _, set := input["environment"]; set {
+			row["environment_created"] = created
+		}
+	}
+	return row, err
 }
 
 func commitServer(tx *sql.Tx, id int64) (map[string]any, error) {
@@ -188,13 +227,26 @@ func (s *Store) UpdateServer(id int64, input map[string]any) (map[string]any, er
 	if err = s.prepareServer(data, input); err != nil {
 		return nil, err
 	}
+	created, err := prepareEnvironment(tx, data, input)
+	if err != nil {
+		return nil, err
+	}
+	_, namedEnvironment := input["environment"]
+	_, environmentID := input["environmentId"]
+	if len(input) == 1 && (namedEnvironment || environmentID) {
+		// A metadata-only move must not change the connection revision.
+		if err = affected(tx.Exec("UPDATE servers SET environment_id=? WHERE id=?", data["environmentId"], id)); err != nil {
+			return nil, inventoryError(err)
+		}
+		return commitServerEnvironment(tx, id, input, created)
+	}
 	_, err = tx.Exec(`UPDATE servers SET host_fingerprint=CASE WHEN host=? AND port=? THEN host_fingerprint ELSE NULL END,
  name=?,host=?,port=?,username=?,auth_type=?,secret_enc=?,passphrase_enc=?,sudo_password_enc=?,tags=?,description=?,default_cwd=?,readonly=?,default_sudo=?,blocked_paths=?,enabled=?,environment_id=?,updated_at=? WHERE id=?`,
 		data["host"], data["port"], data["name"], data["host"], data["port"], data["username"], data["authType"], data["secret"], data["passphrase"], data["sudoPassword"], data["tags"], data["description"], data["defaultCwd"], data["readonly"], data["defaultSudo"], data["blockedPaths"], data["enabled"], data["environmentId"], now(), id)
 	if err != nil {
 		return nil, inventoryError(err)
 	}
-	return commitServer(tx, id)
+	return commitServerEnvironment(tx, id, input, created)
 }
 
 func (s *Store) SetFingerprint(id int64, fp *string) error {

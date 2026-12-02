@@ -52,11 +52,29 @@ func TestExistingNodeDatabaseRoundTrip(t *testing.T) {
 	if err = json.Unmarshal(runNode("seed"), &seed); err != nil {
 		t.Fatal(err)
 	}
+	// A SQLite snapshot includes committed WAL contents. Never copy just a live
+	// database file when preparing the backup for a deployment rollback.
+	dbPath := filepath.Join(dir, "mcp-shell.db")
+	backupPath := filepath.Join(dir, "before-upgrade.sqlite")
+	beforeUpgrade, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = beforeUpgrade.Exec("VACUUM INTO ?", backupPath); err != nil {
+		t.Fatal(err)
+	}
+	if err = beforeUpgrade.Close(); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	key, err := LoadMasterKey(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := Open(filepath.Join(dir, "mcp-shell.db"), key)
+	s, err := Open(dbPath, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +132,17 @@ func TestExistingNodeDatabaseRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	runNode("read", created["token"].(string))
+	// Both runtimes are stopped before restoring the pre-upgrade database. The
+	// original master.key is unchanged; later Go writes are absent after rollback.
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err = os.Remove(dbPath + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	if err = os.WriteFile(dbPath, backup, 0600); err != nil {
+		t.Fatal(err)
+	}
+	runNode("read-restored", seed.Token)
 }
 
 func TestMigrateVersionOneAndNewWrites(t *testing.T) {
@@ -135,7 +164,7 @@ func TestMigrateVersionOneAndNewWrites(t *testing.T) {
 	}
 	defer s.Close()
 	var version int
-	if err = s.DB.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != 4 {
+	if err = s.DB.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != 5 {
 		t.Fatal(version, err)
 	}
 	old, err := s.Token(1)
@@ -306,7 +335,7 @@ func TestMissingOrMismatchedMasterKeyPreservesLegacyDatabase(t *testing.T) {
 	}
 	defer db.Close()
 	var version int
-	if err = db.DB.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != 4 {
+	if err = db.DB.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != 5 {
 		t.Fatal("verified database did not migrate", version, err)
 	}
 	rec, err := db.ServerByName("fixture")

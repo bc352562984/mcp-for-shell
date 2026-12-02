@@ -1,127 +1,168 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { NCheckbox, NInput, NRadio, NRadioGroup } from 'naive-ui';
-import type { Server, ServerEnvironment } from '../api';
-import { useGroupPages } from '../groupPages';
-import GroupPagination from './GroupPagination.vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { NButton, NCheckbox, NInput, NPagination, NRadio, NRadioGroup, NSpace, NSpin, useMessage } from 'naive-ui';
+import { api, type Paginated, type Server } from '../api';
+import EnvironmentSelect from './EnvironmentSelect.vue';
 
 const scope = defineModel<string[] | null>({ required: true });
-const props = defineProps<{ servers: Server[]; environments: ServerEnvironment[]; savedScope?: string[] | null; preview?: boolean }>();
+const props = defineProps<{ savedScope?: string[] | null; preview?: boolean; tokenId?: number; disabled?: boolean }>();
+const emit = defineEmits<{ busy: [boolean] }>();
+const message = useMessage();
+interface Member { name: string; address: string; enabled: boolean; registered?: boolean }
+const environmentId = ref<number | null>(null);
 const search = ref('');
-const query = computed(() => search.value.trim().toLowerCase());
-const activeId = ref<number | null>(null);
-const { pageFor, setPage, resetPages } = useGroupPages();
+const view = ref<'environment' | 'selected'>('environment');
+const page = ref(1);
+const pageSize = ref(20);
+const loading = ref(false);
+const selecting = ref(false);
+const busy = computed(() => selecting.value || props.disabled);
+const total = ref(0);
+const rows = ref<Member[]>([]);
 const selected = computed(() => new Set(scope.value ?? []));
+const localSelection = computed(() => !props.preview && view.value === 'selected');
+const selectedNames = computed(() => [...selected.value].filter(name => name.toLowerCase().includes(search.value.trim().toLowerCase())).sort());
+const items = computed<Member[]>(() => localSelection.value
+  ? selectedNames.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value).map(name => ({ name, address: '已选授权名称', enabled: true }))
+  : rows.value);
+const itemCount = computed(() => localSelection.value ? selectedNames.value.length : total.value);
+const pageSelected = computed(() => items.value.filter(member => selected.value.has(member.name)).length);
+let requestId = 0;
+let disposed = false;
 let lastSelection: string[] = [];
-function setMode(mode: string) {
+
+function setMode(mode: string | number) {
+  if (busy.value) return;
   if (mode === 'all') {
     lastSelection = [...(scope.value ?? [])];
     scope.value = null;
-  } else {
-    scope.value = [...lastSelection];
-  }
-  search.value = '';
+  } else scope.value = [...lastSelection];
+  page.value = 1;
+  void load();
 }
-interface Member { name: string; address: string; enabled: boolean }
-interface Group { id: number; name: string; members: Member[] }
-const groups = computed(() => {
-  const byId = new Map<number, Group>();
-  for (const env of props.environments) byId.set(env.id, { ...env, members: [] });
-  const registered = new Set<string>();
-  for (const s of props.servers) {
-    registered.add(s.name);
-    if (props.preview && !selected.value.has(s.name)) continue;
-    const id = s.environmentId ?? 0;
-    const group: Group = byId.get(id) ?? { id, name: s.environment ?? '未分组', members: [] };
-    group.members.push({ name: s.name, address: `${s.username}@${s.host}:${s.port}`, enabled: s.enabled });
-    byId.set(id, group);
+
+async function load() {
+  const request = ++requestId;
+  if (disposed) return;
+  if (localSelection.value || (!props.preview && (scope.value === null || environmentId.value === null))) {
+    rows.value = [];
+    total.value = 0;
+    loading.value = false;
+    return;
   }
-  const missing: Group = { id: -1, name: '未登记的授权名称', members: [] };
-  for (const name of new Set(props.savedScope ?? [])) {
-    if (!registered.has(name)) missing.members.push({ name, address: '', enabled: true });
+  loading.value = true;
+  const params = new URLSearchParams({ page: String(page.value), pageSize: String(pageSize.value) });
+  if (search.value.trim()) params.set('query', search.value.trim());
+  if (environmentId.value !== null) params.set('environmentId', String(environmentId.value));
+  try {
+    let result: Paginated<Member>;
+    if (props.preview && props.tokenId !== undefined) {
+      result = await api<Paginated<Member>>('GET', `/api/tokens/${props.tokenId}/servers?${params}`);
+    } else {
+      const servers = await api<Paginated<Server>>('GET', `/api/servers?${params}`);
+      result = { ...servers, rows: servers.rows.map(server => ({ name: server.name, address: `${server.username}@${server.host}:${server.port}`, enabled: server.enabled, registered: true })) };
+    }
+    if (disposed || request !== requestId) return;
+    total.value = result.total;
+    const lastPage = Math.max(1, Math.ceil(result.total / pageSize.value));
+    if (page.value > lastPage) { page.value = lastPage; return; }
+    rows.value = result.rows;
+  } catch (err) {
+    if (disposed || request !== requestId) return;
+    rows.value = [];
+    total.value = 0;
+    message.error(`加载授权服务器失败：${(err as Error).message}`);
+  } finally {
+    if (request === requestId) loading.value = false;
   }
-  return [...byId.values(), missing].filter(g => g.members.length);
-});
-const matches = computed(() => groups.value.flatMap(g => {
-  const members = g.name.toLowerCase().includes(query.value) ? g.members : g.members.filter(m =>
-    m.name.toLowerCase().includes(query.value) || m.address.toLowerCase().includes(query.value));
-  if (!members.length) return [];
-  return [{ ...g, total: g.members.length, members, count: countSelected(members) }];
-}));
-const active = computed(() => matches.value.find(g => g.id === activeId.value) ?? matches.value[0]);
-const page = computed(() => pageFor(active.value?.id ?? 0, active.value?.members.length ?? 0));
-const items = computed(() => active.value?.members.slice(page.value.start, page.value.end) ?? []);
-const pageCount = computed(() => countSelected(items.value));
-watch(query, resetPages);
-function countSelected(members: Member[]) {
-  return members.reduce((count, m) => count + Number(selected.value.has(m.name)), 0);
 }
+
 function toggle(members: Member[], on: boolean) {
-  if (props.preview || scope.value === null) return;
+  if (props.preview || scope.value === null || busy.value) return;
   const next = new Set(selected.value);
-  for (const m of members) {
-    if (on) next.add(m.name);
-    else next.delete(m.name);
+  for (const member of members) {
+    if (on) next.add(member.name);
+    else next.delete(member.name);
   }
   scope.value = [...next];
 }
+
+async function selectEnvironment(on: boolean) {
+  if (props.preview || scope.value === null || environmentId.value === null || busy.value) return;
+  selecting.value = true;
+  const params = new URLSearchParams({ environmentId: String(environmentId.value) });
+  if (search.value.trim()) params.set('query', search.value.trim());
+  try {
+    const result = await api<{ names: string[] }>('GET', `/api/servers/names?${params}`);
+    if (disposed || scope.value === null) return;
+    const next = new Set(selected.value);
+    for (const name of result.names) {
+      if (on) next.add(name);
+      else next.delete(name);
+    }
+    scope.value = [...next];
+  } catch (err) {
+    if (!disposed) message.error((err as Error).message);
+  } finally { selecting.value = false; }
+}
+
+watch([environmentId, search, view, pageSize], () => { page.value = 1; void load(); });
+watch(page, () => { void load(); });
+watch(itemCount, count => { if (localSelection.value) page.value = Math.min(page.value, Math.max(1, Math.ceil(count / pageSize.value))); });
+watch(() => props.tokenId, () => { page.value = 1; void load(); }, { immediate: true });
+watch(selecting, value => emit('busy', value), { flush: 'sync' });
+onBeforeUnmount(() => { disposed = true; requestId++; emit('busy', false); });
 </script>
 
 <template>
   <div class="server-scope">
-    <NRadioGroup v-if="!preview" :value="scope === null ? 'all' : 'selected'" aria-label="服务器授权范围" @update:value="setMode">
-      <NRadio value="all">全部服务器</NRadio><NRadio value="selected">按环境选择</NRadio>
+    <NRadioGroup v-if="!preview" :value="scope === null ? 'all' : 'selected'" :disabled="busy" aria-label="服务器授权范围" @update:value="setMode">
+      <NRadio value="all">全部服务器</NRadio><NRadio value="selected">选择指定服务器</NRadio>
     </NRadioGroup>
-    <template v-if="scope !== null">
-      <NInput v-model:value="search" size="small" clearable aria-label="搜索授权服务器" placeholder="搜索环境、服务器名称或 SSH 地址" />
-      <div v-if="active" class="scope-browser">
-        <aside class="scope-groups" aria-label="授权环境">
-          <div v-for="g in matches" :key="g.id" class="scope-group" :class="{ active: g.id === active.id }">
-            <NCheckbox v-if="!preview" :aria-label="query ? `选择${g.name}的搜索结果` : `选择整个${g.name}`"
-              :checked="g.count === g.members.length" :indeterminate="g.count > 0 && g.count < g.members.length" @update:checked="v => toggle(g.members, v)" />
-            <button type="button" :aria-label="`查看${g.name}`" :aria-pressed="active.id === g.id" @click="activeId = g.id">
-              <strong>{{ g.name }}</strong><small>{{ g.members.length === g.total ? g.total : `${g.members.length}/${g.total}` }} 台</small>
-            </button>
-          </div>
-        </aside>
-        <section class="scope-members" :aria-label="active.name">
+    <template v-if="scope !== null || preview">
+      <NSpace v-if="!preview" :size="6">
+        <NButton size="small" :type="view === 'environment' ? 'primary' : 'default'" :disabled="busy" @click="view = 'environment'">按环境选择</NButton>
+        <NButton size="small" :type="view === 'selected' ? 'primary' : 'default'" :disabled="busy" @click="view = 'selected'">已选名称（{{ selected.size }}）</NButton>
+      </NSpace>
+      <EnvironmentSelect v-if="!localSelection" v-model:value="environmentId" :disabled="busy" :placeholder="preview ? '全部已授权环境' : '先选择环境'" />
+      <NInput v-model:value="search" :disabled="busy" size="small" clearable aria-label="搜索授权服务器" :placeholder="localSelection ? '搜索已选名称' : '搜索服务器名称或 SSH 地址'" />
+      <NSpace v-if="!preview && !localSelection && environmentId !== null" :size="8">
+        <NButton size="small" :loading="selecting" :disabled="loading || busy" @click="selectEnvironment(true)">{{ search.trim() ? '选择环境内全部搜索结果' : '选择环境内全部服务器' }}</NButton>
+        <NButton size="small" :disabled="busy || loading" @click="selectEnvironment(false)">取消环境内{{ search.trim() ? '搜索结果' : '全部选择' }}</NButton>
+      </NSpace>
+      <NSpin :show="loading">
+        <section class="scope-members" aria-label="授权服务器">
           <header class="members-head">
-            <strong>{{ active.name }}</strong>
-            <NCheckbox v-if="!preview" aria-label="选择本页" :checked="pageCount === items.length" :indeterminate="pageCount > 0 && pageCount < items.length" @update:checked="v => toggle(items, v)">本页</NCheckbox>
+            <strong>{{ localSelection ? '已选授权名称' : preview ? '已授权服务器' : '环境中的服务器' }}（{{ itemCount }}）</strong>
+            <NCheckbox v-if="!preview && items.length" aria-label="选择本页" :disabled="busy || loading" :checked="pageSelected === items.length" :indeterminate="pageSelected > 0 && pageSelected < items.length" @update:checked="v => toggle(items, v)">本页</NCheckbox>
           </header>
-          <ul :key="`${active.id}-${page.number}-${page.size}-${query}`" class="member-list">
-            <li v-for="m in items" :key="m.name">
-              <NCheckbox v-if="!preview" :aria-label="`授权 ${m.name}`" :checked="selected.has(m.name)" @update:checked="v => toggle([m], v)">{{ m.name }}</NCheckbox>
-              <strong v-else>{{ m.name }}</strong>
-              <small :title="m.address">{{ m.enabled ? m.address : '已停用' }}</small>
+          <ul v-if="items.length" class="member-list">
+            <li v-for="member in items" :key="member.name">
+              <NCheckbox v-if="!preview" :aria-label="`授权 ${member.name}`" :disabled="busy || loading" :checked="selected.has(member.name)" @update:checked="v => toggle([member], v)">{{ member.name }}</NCheckbox>
+              <strong v-else>{{ member.name }}</strong>
+              <small :title="member.address">{{ member.registered === false ? '未登记的历史授权' : member.enabled ? member.address : '已停用' }}</small>
             </li>
           </ul>
-          <GroupPagination :page="page" :label="`${active.name}授权分页`" @change="(n, size) => active && setPage(active.id, n, size)" />
+          <p v-else class="scope-empty">{{ !preview && !localSelection && environmentId === null ? '选择环境后按页加载服务器' : '没有匹配的服务器' }}</p>
         </section>
-      </div>
-      <p v-else class="scope-empty">{{ query ? '没有匹配的服务器' : '暂无可选服务器' }}</p>
-      <p class="scope-count" aria-live="polite">已{{ preview ? '授权' : '选' }} {{ scope.length }} 台<span v-if="!preview"> · {{ query ? '环境复选框选择全部匹配项' : '环境复选框选择组内所有页' }}</span></p>
+      </NSpin>
+      <NPagination v-if="itemCount" v-model:page="page" v-model:page-size="pageSize" :item-count="itemCount" :page-sizes="[20, 50, 100]" :page-slot="5" show-size-picker :disabled="loading || busy" />
+      <p v-if="!preview" class="scope-count" aria-live="polite">已选 {{ selected.size }} 台。{{ selected.size ? '环境全选仅授权当前匹配的服务器；未来新增服务器不会自动加入。' : '未选择服务器表示不允许访问任何服务器。' }}</p>
+      <p v-if="!preview && localSelection" class="scope-count">已选名称保留历史授权；切换环境、搜索和翻页不会清空选择。</p>
     </template>
   </div>
 </template>
 
 <style scoped>
 .server-scope { display: grid; width: 100%; min-width: 0; gap: 9px; color: #193e32; }
-.scope-browser { display: grid; grid-template-columns: minmax(128px, 27%) minmax(0, 1fr); border: 1px solid #d6e2dc; border-radius: 8px; overflow: hidden; }
-.scope-groups { display: flex; flex-direction: column; gap: 3px; padding: 7px; background: #f3f7f4; border-right: 1px solid #dbe6df; min-width: 0; max-height: 350px; overflow: auto; }
-.scope-group { display: flex; align-items: center; gap: 7px; padding-left: 7px; border-radius: 5px; }
-.scope-group.active { background: #deeee2; }
-.scope-group button { display: grid; gap: 2px; flex: 1; min-width: 0; text-align: left; border: 0; padding: 7px 5px 7px 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.scope-group strong { overflow-wrap: anywhere; font-size: 13px; }
-.scope-group small, .member-list small, .scope-count, .scope-empty { color: #526a60; font-size: 12px; }
-.scope-members { min-width: 0; }
+.scope-members { min-width: 0; border: 1px solid #d6e2dc; border-radius: 8px; overflow: hidden; }
 .members-head, .member-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.members-head { padding: 9px 12px; border-bottom: 1px solid #e2ebe5; }
-.member-list { list-style: none; padding: 0 12px; margin: 0; max-height: 224px; overflow: auto; scrollbar-gutter: stable; }
-.member-list li { min-height: 31px; border-bottom: 1px solid #f0f3f1; font-size: 13px; }
+.members-head { padding: 9px 12px; border-bottom: 1px solid #e2ebe5; background: #f3f7f4; }
+.member-list { list-style: none; padding: 0 12px; margin: 0; max-height: 280px; overflow: auto; scrollbar-gutter: stable; }
+.member-list li { min-height: 34px; border-bottom: 1px solid #f0f3f1; font-size: 13px; }
 .member-list li > :first-child { min-width: 0; overflow-wrap: anywhere; }
 .member-list small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; }
+.member-list small, .scope-count, .scope-empty { color: #526a60; font-size: 12px; }
 .scope-count, .scope-empty { margin: 0; }
-.scope-empty { text-align: center; padding: 14px 8px; }
-@media (max-width: 570px) { .scope-browser { grid-template-columns: minmax(0,1fr); } .scope-groups { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid #dbe6df; } .scope-group { flex: none; } .scope-group button { padding-right: 8px; } }
+.scope-empty { text-align: center; padding: 20px 8px; }
 </style>

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"mcp-for-shell/internal/store"
 	"net/http"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -176,37 +175,9 @@ func (b *Backend) taskTool(ctx context.Context, t record, tool string, a record)
 	}
 }
 func (b *Backend) batch(ctx context.Context, t, a record) (string, error) {
-	names, tag := stringsOf(a, "servers"), str(a, "tag")
-	if len(names) == 0 && tag == "" {
-		return "", errors.New("必须指定 servers 或 tag")
-	}
-	rows, err := b.db.ListServers()
+	selected, err := b.batchServers(t, a)
 	if err != nil {
 		return "", err
-	}
-	selected := []record{}
-	visible := map[string]bool{}
-	for _, s := range rows {
-		name := str(s, "name")
-		if !inScope(t, name) || !flag(s, "enabled") {
-			continue
-		}
-		visible[name] = true
-		if (len(names) == 0 || slices.Contains(names, name)) && (tag == "" || slices.Contains(stringsOf(s, "tags"), tag)) {
-			server, e := b.db.ServerByName(name)
-			if e != nil {
-				return "", e
-			}
-			selected = append(selected, server)
-		}
-	}
-	for _, name := range names {
-		if !visible[name] {
-			return "", errors.New("服务器不存在或无权访问：" + name)
-		}
-	}
-	if len(selected) == 0 {
-		return "", errors.New("没有匹配的服务器")
 	}
 	key, err := store.RandomToken(12)
 	if err != nil {
@@ -259,6 +230,7 @@ func (b *Backend) batch(ctx context.Context, t, a record) (string, error) {
 	wg.Wait()
 	count := 0
 	parts := []string{}
+	truncated := false
 	for i, r := range results {
 		if r.status == "" {
 			r.status = "skipped"
@@ -266,12 +238,18 @@ func (b *Backend) batch(ctx context.Context, t, a record) (string, error) {
 		if r.status == "ok" {
 			count++
 		}
-		parts = append(parts, r.report(str(selected[i], "name")))
+		part, clipped := shortText(r.report(str(selected[i], "name")), 65536/len(results))
+		truncated = truncated || clipped
+		parts = append(parts, part)
 	}
 	if count != len(results) {
 		err = errors.New("部分作业失败")
 	}
-	return fmt.Sprintf("batch_id: %s\n成功 %d/%d\n\n%s", id, count, len(results), strings.Join(parts, "\n\n")), err
+	note := ""
+	if truncated {
+		note = "\noutput_truncated: true\n批量响应已按每台预算截断；后续需要增量日志的批次请使用 background=true，再通过 get_task_output 读取。"
+	}
+	return fmt.Sprintf("batch_id: %s\n成功 %d/%d%s\n\n%s", id, count, len(results), note, strings.Join(parts, "\n\n")), err
 }
 
 type prompt struct {
